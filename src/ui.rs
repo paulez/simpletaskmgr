@@ -81,15 +81,12 @@ pub struct State {
     /// The active refresh timer, so it can be cancelled when the interval
     /// setting changes
     pub timer_id: Cell<Option<glib::SourceId>>,
-    /// Top of the frequency-axis domain in MHz, read once at launch from
-    /// `scaling_max_freq`. The fallback (4.0 GHz) covers hosts without a
-    /// `cpufreq` interface (e.g. VMs); in that case the series is absent
-    /// anyway and the domain is unused.
-    pub freq_max_mhz: f64,
-    /// Top of the memory-axis domain in MB — the installed RAM, read once at
-    /// launch from `/proc/meminfo` `MemTotal`. The fallback (16 GB) covers
-    /// hosts where `/proc/meminfo` is unavailable.
-    pub mem_max_mb: f64,
+    /// Chart axes + series geometry, built once per `State` (immutable for
+    /// the session): top-of-axis frequency (MHz, from `scaling_max_freq`)
+    /// and memory (MB, from `/proc/meminfo` `MemTotal`), plus the fill and
+    /// capacity constants pinned in [`chart_config`]. Built once instead of
+    /// per draw so the pane draw funcs can't drift from the session config.
+    pub chart_cfg: ChartConfig,
     /// `true` when a GPU is present and readable through the GPU backends
     /// (amdgpu sysfs, with `rocm-smi` as fallback). Probed once at startup;
     /// while `false` it is re-probed on the [`GPU_REPROBE_EVERY_TICKS`]
@@ -206,8 +203,7 @@ impl State {
             settings,
             save_path: path,
             timer_id: Cell::new(None),
-            freq_max_mhz: crate::cpu_status::read_max_freq_mhz().unwrap_or(4000.0),
-            mem_max_mb: crate::metrics::read_mem_total_mb().unwrap_or(16.0 * 1024.0),
+            chart_cfg: chart_config(),
             gpu_available,
             cpu_sensors_available,
             refresh_count: 0,
@@ -242,8 +238,7 @@ impl State {
             settings,
             save_path: path,
             timer_id: Cell::new(None),
-            freq_max_mhz: crate::cpu_status::read_max_freq_mhz().unwrap_or(4000.0),
-            mem_max_mb: crate::metrics::read_mem_total_mb().unwrap_or(16.0 * 1024.0),
+            chart_cfg: chart_config(),
             gpu_available: false,
             // Fixture host: assume sensors so window-layout tests see the
             // same pane set on every machine (the probe itself is tested in
@@ -513,6 +508,22 @@ fn restart_timer(
     state_t.borrow_mut().timer_id.set(Some(id));
 }
 
+/// Builds the one [`ChartConfig`] for the session: the two axis maxima are
+/// live reads taken once at startup (the 4.0 GHz / 16 GB fallbacks cover
+/// hosts without a `cpufreq` interface or a readable `/proc/meminfo`), and
+/// `fill`/`capacity` are the session-wide series constants — `capacity`
+/// pinned to [`SystemMetrics::MAX_HISTORY`] so the two can't drift apart.
+fn chart_config() -> ChartConfig {
+    ChartConfig {
+        freq_max_mhz: crate::cpu_status::read_max_freq_mhz().unwrap_or(4000.0),
+        mem_max_mb: crate::metrics::read_mem_total_mb().unwrap_or(16.0 * 1024.0),
+        // 7 samples ≈ 10 s at the default 1.5 s refresh — the time the trace
+        // takes to grow from the left edge to fill the pane width.
+        fill: 7,
+        capacity: SystemMetrics::MAX_HISTORY,
+    }
+}
+
 /// Builds one pane of the split usage-graph row: a short centered title
 /// label above a [`gtk4::DrawingArea`]. The label is a standard GTK `Label`
 /// (theme color, theme font, centered) so it stays readable in both light
@@ -546,14 +557,7 @@ fn build_graph_pane(
         // the `Ref` guard.
         let st_ref = st.borrow();
         let samples = st_ref.metrics.history();
-        let cfg = ChartConfig {
-            freq_max_mhz: st_ref.freq_max_mhz,
-            mem_max_mb: st_ref.mem_max_mb,
-            // ~10 s to fill at the default 1.5 s refresh (7 samples), matching
-            // `ChartConfig::default().fill`.
-            fill: 7,
-            capacity: SystemMetrics::MAX_HISTORY,
-        };
+        let cfg = st_ref.chart_cfg;
         // Theme foreground (text) colour for the disk-legend device *names*,
         // so they read on both light and dark themes. The swatch carries each
         // disk's colour; the name itself stays in the theme's normal text
