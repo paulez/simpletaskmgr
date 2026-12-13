@@ -155,10 +155,11 @@ impl ProcessList {
         // Per-row order matters: the cheap `fstat`-based `uid()` runs first
         // and gates the expensive `/proc/[pid]/{stat,status,io}` reads. When
         // we're not showing every process (`show_all == false`), a
-        // non-current-user row is thrown out by the end `filter_by_user`
-        // anyway, so we skip `stat`, `status`, and `io` entirely for it —
-        // the same trick `top` uses (`library/readproc.c:1249-1250` bails
-        // before `stat2proc` on `!XinLN(sb.st_uid, uids, nuid)`).
+        // non-current-user row is skipped entirely — no `stat`, `status`, or
+        // `io` read for it — the same trick `top` uses
+        // (`library/readproc.c:1249-1250` bails before `stat2proc` on
+        // `!XinLN(sb.st_uid, uids, nuid)`). This early bail *is* the owner
+        // filter; there is no second filtering pass.
         let want_all = self.show_all;
         let task_mgr_process_list: Vec<TaskMgrProcess> = all_processes
             .iter()
@@ -256,12 +257,8 @@ impl ProcessList {
         self.io_tracker
             .evict_dead_processes(|pid| live_pids.contains(&pid));
 
-        // Capture intermediate count before UID filtering
-        let processes_before_filter = task_mgr_process_list.len();
-        debug!(
-            "After converting to TaskMgrProcess: {} processes",
-            processes_before_filter
-        );
+        let count = task_mgr_process_list.len();
+        debug!("After converting to TaskMgrProcess: {} processes", count);
 
         if io_failed > 0 {
             debug!(
@@ -270,21 +267,14 @@ impl ProcessList {
             );
         }
 
-        // Show every process when the "show all" toggle is on, otherwise only
-        // the current user's.
-        let task_mgr_process_list_filtered: Vec<TaskMgrProcess> =
-            filter_by_user(task_mgr_process_list, current_uid, self.show_all);
-
-        let filtered_count = task_mgr_process_list_filtered.len();
-        debug!("After filtering by UID: {} processes", filtered_count);
-        if filtered_count == 0 {
-            warn!(
-                "No processes match current UID {} out of {} processes",
-                current_uid, processes_before_filter
-            );
+        // The owner filter already ran per-row above (the early `ruid` bail),
+        // so the collected list is exactly what should be shown: every
+        // process when "show all" is on, otherwise only the current user's.
+        if count == 0 {
+            warn!("No processes match current UID {current_uid}");
         }
 
-        Ok(task_mgr_process_list_filtered)
+        Ok(task_mgr_process_list)
     }
 }
 
@@ -336,23 +326,6 @@ fn should_read_io(current_uid: u32, ruid: u32) -> bool {
     current_uid == 0 || ruid == current_uid
 }
 
-/// Keeps the current user's processes unless `show_all` is set, in which case
-/// every process is kept. Extracted for pure, unit-testable behavior.
-fn filter_by_user(
-    processes: Vec<TaskMgrProcess>,
-    current_uid: u32,
-    show_all: bool,
-) -> Vec<TaskMgrProcess> {
-    if show_all {
-        processes
-    } else {
-        processes
-            .into_iter()
-            .filter(|p| p.ruid == current_uid)
-            .collect()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -380,24 +353,6 @@ mod tests {
         assert_eq!(mem_percent_of(1, 1000), 0.1);
         // Sub-percent values keep their precision so the UI can show "0.3%".
         assert!((mem_percent_of(30_000, 10_000_000) - 0.3).abs() < 1e-12);
-    }
-
-    /// With `show_all` off, only the current user's rows survive the filter.
-    #[test]
-    fn test_filter_by_user_keeps_current_uid_when_show_all_off() {
-        let input = vec![proc(1, 1000), proc(2, 0), proc(3, 1000)];
-        let out = filter_by_user(input, 1000, false);
-        let pids: Vec<i32> = out.iter().map(|p| p.pid).collect();
-        assert_eq!(pids, vec![1, 3]);
-    }
-
-    /// With `show_all` on, every row is kept regardless of owner.
-    #[test]
-    fn test_filter_by_user_keeps_everything_when_show_all_on() {
-        let input = vec![proc(1, 1000), proc(2, 0), proc(3, 1234)];
-        let out = filter_by_user(input, 1000, true);
-        let pids: Vec<i32> = out.iter().map(|p| p.pid).collect();
-        assert_eq!(pids, vec![1, 2, 3]);
     }
 
     /// The setter round-trips the flag used by the refresh path.
