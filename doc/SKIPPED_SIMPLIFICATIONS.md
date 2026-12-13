@@ -22,9 +22,8 @@ revisit deliberately rather than as a drive-by edit.
 ## `gpu_status.rs` forward-compat number branch — RESOLVED
 
 The whole `rocm-smi` fallback backend (JSON parser, bounded subprocess
-runner, throttle) was removed in favour of the `amdgpu` sysfs-only path
-(see `doc/CODE_SIZE_REDUCTION_PLAN.md`, step 0), which takes this item with
-it.
+runner, throttle) was removed in favour of the `amdgpu` sysfs-only path,
+which takes this item with it.
 
 ## `cpu_status.rs` label-based CPU-sensor fallback
 
