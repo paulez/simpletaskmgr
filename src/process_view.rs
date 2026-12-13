@@ -1346,10 +1346,9 @@ impl ProcessView {
         //    offset back next loop turn.
         let adj = self.list_scroll.vadjustment();
         let saved = adj.value();
-        let save = saved;
         glib::idle_add_local(move || {
-            if (adj.value() - save).abs() > 0.5 {
-                adj.set_value(save);
+            if (adj.value() - saved).abs() > 0.5 {
+                adj.set_value(saved);
             }
             glib::ControlFlow::Break
         });

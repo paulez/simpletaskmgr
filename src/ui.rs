@@ -948,7 +948,7 @@ pub fn build_window(
         esc.set_propagation_phase(gtk4::PropagationPhase::Capture);
         esc.connect_key_pressed(move |_c, keyval, _keycode, _state| {
             use glib::translate::IntoGlib;
-            if keyval.into_glib() == 65_307 {
+            if keyval.into_glib() == gtk4::gdk::Key::Escape.into_glib() {
                 let d = view_e.detail_labels();
                 let popover_open = d.name_popover.is_visible() || d.command_popover.is_visible();
                 if !popover_open && view_e.selected_pid().is_some() {
