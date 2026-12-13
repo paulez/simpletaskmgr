@@ -943,21 +943,21 @@ pub struct ProcessView {
 impl ProcessView {
     /// (title, row property, fixed width, stretch, sort column) for each view
     /// column — PID, Name, User, CPU%, MEM%, Disk R/W (spec V1). Name absorbs
-    /// the remaining width; PID carries a negative width so GTK sizes it to
-    /// its content (7-digit PIDs no longer ellipsize under a fixed 70 px);
-    /// the rest stay fixed so `top`-like numbers never wobble. The User
+    /// the remaining width; PID, User, and Disk R/W carry a negative width so
+    /// GTK sizes them to their content (7-digit PIDs and long usernames / disk
+    /// rates no longer ellipsize under a fixed width); the percent columns stay
+    /// fixed so `top`-like numbers never wobble. The User
     /// column is hidden while the list shows only the current user's
     /// processes (every row would carry the same name) — see
     /// [`ProcessView::set_user_column_visible`].
     const COLUMNS: [(&str, &str, i32, bool, SortColumn); 7] = [
-        // PID width -1: let GTK size the column to its content.
         ("PID", "pid", -1, false, SortColumn::Pid),
         ("Name", "name", -1, true, SortColumn::Name),
-        ("User", "user", 80, false, SortColumn::User),
+        ("User", "user", -1, false, SortColumn::User),
         ("CPU%", "cpu", 70, false, SortColumn::CpuPercent),
         ("MEM%", "mem", 70, false, SortColumn::MemPercent),
-        ("Disk R", "disk-read", 80, false, SortColumn::DiskRead),
-        ("Disk W", "disk-write", 80, false, SortColumn::DiskWrite),
+        ("Disk R", "disk-read", -1, false, SortColumn::DiskRead),
+        ("Disk W", "disk-write", -1, false, SortColumn::DiskWrite),
     ];
 
     /// Build the full view subtree. Call once on the GTK main thread (at
