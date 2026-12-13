@@ -58,14 +58,11 @@ Grab a prebuilt artifact from the
 - **Tarball** — bare binary, for systems that already have GTK 4.18+
 
 You can also install from crates.io (compiles from source, so the build
-dependencies above are required). Only pre-releases exist so far, and
-`cargo install` skips them unless you name the version explicitly:
+dependencies above are required):
 
 ```bash
-cargo install simpletaskmgr --version 1.0.0-rc.1
+cargo install simpletaskmgr
 ```
-
-Once 1.0.0 is out, plain `cargo install simpletaskmgr` resolves it.
 
 ## Settings
 

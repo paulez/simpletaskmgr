@@ -1,6 +1,7 @@
 # Test & Release Plan (1.0.0)
 
-Status: `1.0.0-rc.1` published (2026-10-24). This document is the checklist
+Status: `1.0.0-rc.1` published (2026-10-24); `1.0.0` in progress —
+GUI scenarios (§2) passed a real-session pass on the main host. This document is the checklist
 walked before and during each step of the `1.0.0-beta.1` → `1.0.0-rc.1` →
 `1.0.0` ladder. It covers what is tested, how, and the exact release
 mechanics (the `release` workflow publishes from a tag — see the README's
@@ -14,7 +15,7 @@ mechanics (the `release` workflow publishes from a tag — see the README's
 | `1.0.0-beta.3` | crates.io only | no tag, no GitHub release |
 | `1.0.0-beta.4` | GitHub pre-release; **not on crates.io** | `publish-crate` failed: `linker 'cc' not found` — the job installed no compiler/pkg-config/GTK headers |
 | `1.0.0-rc.1` | **published**: GitHub pre-release + crates.io | both jobs green; artifact check below |
-| `1.0.0` | open | next ladder step, same procedure |
+| `1.0.0` | cutting now | §2 GUI pass done (main host); §5 Debian 13 VM check pending on published artifacts |
 
 `1.0.0-rc.1` artifact check, from the published assets:
 
