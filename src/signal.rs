@@ -36,11 +36,8 @@ impl Signal {
     }
 }
 
-/// Sends `signal` to the process with `pid`.
-///
-/// This is a direct `kill(2)` call; sending a signal to a process owned by
-/// another user fails with `EPERM` and is surfaced as an error. A pid that no
-/// longer exists fails with `ESRCH`.
+/// Send `signal` to `pid` with a direct `kill(2)`: EPERM if the owner is another
+/// user, ESRCH if the pid is gone.
 pub fn send_signal(pid: i32, signal: Signal) -> Result<()> {
     debug!("Sending {} to pid {pid}", signal.name());
     let ret = unsafe { libc::kill(pid, signal.as_c_int()) };
@@ -79,10 +76,8 @@ mod tests {
         assert_eq!(Signal::Sigkill.name(), "SIGKILL");
     }
 
-    /// SIGHUP (default disposition: terminate), SIGTERM (default
-    /// disposition: terminate), and SIGKILL must all terminate a live
-    /// process, so the `kill(2)` delivery path is exercised without
-    /// depending on the target's handler.
+    /// SIGHUP, SIGTERM and SIGKILL must all terminate a live process, so the
+    /// `kill(2)` delivery path is exercised without depending on a handler.
     #[test]
     fn test_signal_delivered_to_process() {
         for (signal, expected) in [

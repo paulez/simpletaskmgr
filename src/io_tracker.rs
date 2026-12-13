@@ -7,20 +7,15 @@ use std::time::Instant;
 
 use crate::process::TaskMgrProcess;
 
-/// Tracks per-process disk I/O so that each refresh can report the read and
-/// write *speed* (bytes/second) since the last sample.
+/// Tracks per-process disk I/O so each refresh can report read/write *speed*.
+/// `/proc/[pid]/io` counters are monotonic per process, so a speed is
+/// `delta_bytes / delta_time` — the same technique as
+/// [`CpuTracker`](crate::cpu_tracker::CpuTracker). A decreased counter means the
+/// PID was reused: the baseline is discarded and the speed reported as unknown.
 ///
-/// The same delta technique as [`CpuTracker`](crate::cpu_tracker::CpuTracker):
-/// `/proc/[pid]/io` counters (`read_bytes`, `write_bytes`) are monotonic
-/// per process, so a speed is `delta_bytes / delta_time`. A decrease of a
-/// counter means the PID was reused by a new process: the stale baseline is
-/// discarded and the unknown speed is reported.
-///
-/// **Intentional divergence from `CpuTracker`:** when the sample window is
-/// non-elapsed this column reports a *blank* (`None`) — an honest
-/// "no rate measured" — whereas CPU% reports `0.0` (the zero group),
-/// because a tick delta is always a valid measurement and the CPU% column
-/// must sort by one (see that file's docs and `TaskMgrProcess::cpu_ticks`).
+/// **Intentional divergence from `CpuTracker`:** a non-elapsed window reports a
+/// blank (`None`) here, where CPU% reports `0.0` — a tick delta is always a valid
+/// CPU% measurement and that column must sort by one.
 #[derive(Clone)]
 pub struct IoTracker {
     baselines: HashMap<i32, IoBaseline>,
@@ -60,11 +55,8 @@ impl IoTracker {
         }
     }
 
-    /// Computes read/write speeds in bytes/second from byte deltas.
-    ///
-    /// Returns `None` when a counter decreased (PID reuse) or when the time
-    /// elapsed since the last sample is non-positive, since neither can be
-    /// attributed to a meaningful rate.
+    /// Read/write speeds in bytes/second, or `None` when a counter decreased
+    /// (PID reuse) or the elapsed time is non-positive.
     fn calculate_rates(
         recent_read: u64,
         recent_write: u64,
@@ -85,12 +77,8 @@ impl IoTracker {
         ))
     }
 
-    /// Updates `process`'s disk read/write speeds using the byte deltas since
-    /// the last sample for its PID.
-    ///
-    /// A first sample (no baseline yet) yields `None` speeds: a rate needs two
-    /// samples. A counter decrease (PID reuse) resets the baseline and also
-    /// yields `None`.
+    /// Update `process`'s read/write speeds from the byte deltas since its PID's
+    /// last sample. A first sample yields `None`: a rate needs two samples.
     pub fn update_process_io(
         &mut self,
         process: &mut TaskMgrProcess,

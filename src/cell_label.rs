@@ -1,48 +1,20 @@
-//! Type-safe parking slot for a [`glib::Binding`] on a [`glib::Object`].
+//! Type-safe parking slot for one [`glib::Binding`] per [`glib::Object`], so a
+//! GTK4 [`gtk4::SignalListItemFactory`] never leaves stale bindings behind.
 //!
-//! `glib::Object` only exposes `glib::Object::set_data` /
-//! `glib::Object::steal_data` for attaching arbitrary Rust values to a
-//! glib object, and both are `unsafe`. This module provides the same
-//! single-per-object parking slot (park, take, take-and-unbind) with
-//! **no** `unsafe` anywhere on the caller side, by keying a thread-local
-//! [`std::collections::HashMap`] on the object's
-//! `glib::Object::as_ptr` cast to `usize` (a *safe* method — the
-//! pointer is only used as an integer key, never dereferenced).
+//! GTK's `connect_bind`/`connect_unbind` pair hands us a `glib::Binding` from a
+//! source object to a recycled `Label`, and GTK does **not** own it: dropping the
+//! Rust handle does not disconnect the C-side binding (verified against the GTK
+//! 4.18 sources), so a recycled cell would accrue one live binding per previous
+//! row and keep showing another row's value. The contract is therefore: retire
+//! the parked binding in both `connect_bind` and `connect_unbind`.
 //!
-//! # Why this exists
+//! `glib::Object::{set,steal}_data` would do the same with `unsafe`; this keys a
+//! thread-local map on `obj.as_ptr() as usize` instead (safe — the pointer is only
+//! an integer key). A `warn!` in `connect_bind` fires if a binding is already
+//! parked, i.e. `connect_unbind` was skipped for a recycled cell.
 //!
-//! [`gtk4::SignalListItemFactory`]'s `connect_bind`/`connect_unbind`
-//! pair lets us attach a `glib::Binding` from a source object to a
-//! `Label` that will be recycled. GTK does **not** own those bindings.
-//! Dropping the Rust [`glib::Binding`] handle does not disconnect the
-//! C-side binding (verified against the GTK 4.18 C sources), so if the
-//! factory simply lets the handle drop, each recycled cell accrues one
-//! live binding per previous row it was bound to — the "persistent
-//! wrong-name" symptom (a row's cells disagree and never self-heal).
-//!
-//! The correct contract is:
-//!
-//! - `connect_bind`: retire any parking slot on this object (disconnect
-//!   the binding), then park the new binding.
-//! - `connect_unbind`: retire the parking slot (disconnect the binding).
-//!
-//! A *defensive* `warn!` fires in `connect_bind` if a binding is found
-//! parked at all — that is the signal that the *previous*
-//! `connect_unbind` did not run for this recycled cell, which is what
-//! produced a desync.
-//!
-//! All three accessor functions take a `usize` key. To obtain the key
-//! from any `glib::Object` (e.g. `gtk4::Label`, or a model row object),
-//! the caller runs `obj.as_ptr() as usize` — both steps are *safe*.
-//!
-//! # Leak profile
-//!
-//! If an object is destroyed before `take_and_unbind` is called, the
-//! entry leaks one [`glib::Binding`] in the thread-local map. The
-//! binding itself is cheap, and importantly the source object is no
-//! longer targeting a live label. The slab is only ever used for the
-//! finite handful of recycled cells in a single `ColumnView`, so the
-//! bound on the leak is small.
+//! Leak profile: an object destroyed before `take_and_unbind` leaks one binding;
+//! the slab only ever holds the finite cells of one `ColumnView`.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -54,12 +26,8 @@ thread_local! {
     static PARKED: RefCell<HashMap<usize, glib::Binding>> = RefCell::new(HashMap::new());
 }
 
-/// Stores `binding` as the one parked at `key`, replacing any earlier
-/// entry in the registry. The caller is assumed to have retired any
-/// earlier parking first (`take_and_unbind` does both) — passing a
-/// non-`None` `binding` on an already-parked key without first retiring
-/// the old one will leak the old binding (and the factory's own
-/// tripwire `warn!` will fire so a repro log can confirm this).
+/// Park `binding` at `key`, replacing any earlier entry. Retire the previous one
+/// first (`take_and_unbind` does both) or the old binding leaks.
 pub fn park(key: usize, binding: glib::Binding) {
     PARKED.with(|p| {
         p.borrow_mut().insert(key, binding);
@@ -221,16 +189,9 @@ mod tests {
         assert!(take(key).is_none());
     }
 
-    /// The exact desync scenario from the GTK refresh investigation:
-    /// a recycled "target" whose *previous* binding is not disconnected
-    /// would let a stale source row's `notify` still write into it.
-    /// Retiring the previous binding on every bind/unbind cycle must fully
-    /// seal off the stale source.
-    ///
-    /// Uses `TestTarget` (a writable `glib::Object`) as the target —
-    /// the parking slab and the `glib::Binding` both only need
-    /// `glib::Object` instances, so no `gtk4::Label` or GTK
-    /// initialization is required.
+    /// The desync scenario from the GTK refresh investigation: a recycled target
+    /// whose *previous* binding is not disconnected would let a stale source row's
+    /// `notify` still write into it. `TestTarget` needs no GTK init.
     #[test]
     fn test_recycled_target_stale_source_sealed() {
         reset_for_tests();

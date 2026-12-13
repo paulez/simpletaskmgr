@@ -5,9 +5,8 @@
 
 use std::path::{Path, PathBuf};
 
-/// Reads a single decimal value file (e.g. a `sysfs` attribute such as
-/// `temp1_input`, in millidegrees) into an `f64`. Returns `None` when the
-/// file is missing, unreadable, or malformed.
+/// Read a single decimal value file into an `f64`; `None` when missing, unreadable
+/// or malformed.
 pub fn read_f64_file(path: &Path) -> Option<f64> {
     std::fs::read_to_string(path)
         .ok()?
@@ -16,14 +15,9 @@ pub fn read_f64_file(path: &Path) -> Option<f64> {
         .ok()
 }
 
-/// The subdirectories of `base` whose names start with `prefix` (e.g. the
-/// `hwmonN` sensors under `/sys/class/hwmon` or a device directory), in
-/// enumeration order.
-///
-/// Uses `is_dir()` — which follows the link — rather than
-/// `symlink_metadata().is_dir()`. Real `hwmon` entries are symlinks to the
-/// device, and `symlink_metadata().is_dir()` is `false` for a symlink, so it
-/// dropped every sensor and discovery always returned `None`.
+/// Subdirectories of `base` named `prefix*` (the `hwmonN` sensors), in
+/// enumeration order. Uses `is_dir()` rather than `symlink_metadata().is_dir()`:
+/// real `hwmon` entries are symlinks, which the latter reports as not-a-directory.
 pub fn list_subdirs(base: &Path, prefix: &str) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(base) else {
         return Vec::new();

@@ -25,9 +25,9 @@ pub struct ProcessList {
     cpu_tracker: CpuTracker,
     io_tracker: IoTracker,
     users_cache: UsersCache,
-    /// `MemTotal` in kB, read once at construction: it is static for the
-    /// life of the host, so per-row MEM% never re-reads `/proc/meminfo`.
-    /// `None` (zero or unreadable) leaves every MEM% cell blank.
+    /// `MemTotal` in kB, read once at construction: static for the life of the
+    /// host, so per-row MEM% never re-reads `/proc/meminfo`. `None` leaves MEM%
+    /// blank.
     mem_total_kb: Option<u64>,
 }
 
@@ -78,11 +78,9 @@ impl ProcessList {
         self.apply_refresh(result);
     }
 
-    /// Merges a refresh result into `self.processes`: a success replaces the
-    /// list; a failure logs and **keeps the last known snapshot** — a
-    /// transient `/proc` walk failure must not blank the visible list (empty
-    /// table, one bogus "total" row, blank detail pane) for the frame or so
-    /// until the next tick self-heals.
+    /// Merge a refresh result into `self.processes`: success replaces the list,
+    /// failure logs and **keeps the last known snapshot** — a transient `/proc`
+    /// walk failure must not blank the visible list for a frame.
     fn apply_refresh(&mut self, processes: Result<Vec<TaskMgrProcess>, anyhow::Error>) {
         match processes {
             Ok(processes) => {
@@ -278,22 +276,16 @@ impl ProcessList {
     }
 }
 
-/// `rss_kb` as a percentage of `total_kb`, top-style (`VmRSS / MemTotal * 100`).
-///
-/// Pure: no I/O. Only called with a non-zero `total_kb` — the caller checks
-/// before dividing, since the MEM% cell stays blank when `MemTotal` is 0 or
-/// unknown.
+/// `rss_kb` as a percentage of `total_kb` (top-style). Pure; only called with a
+/// non-zero `total_kb`.
 fn mem_percent_of(rss_kb: u64, total_kb: u64) -> f64 {
     debug_assert!(total_kb > 0, "mem_percent_of called with zero MemTotal");
     rss_kb as f64 / total_kb as f64 * 100.0
 }
 
-/// Reads only `read_bytes` and `write_bytes` from `/proc/[pid]/io`.
-///
-/// `procfs::Process::io()` parses all seven counters into a
-/// `HashMap<String, u64>` and allocates a `String` key per field; we only ever
-/// need the two *real-bytes* counters for the disk r/w rate, so parse just
-/// those. Fields are `name: value` lines; this stops at the two it finds.
+/// Read only `read_bytes`/`write_bytes` from `/proc/[pid]/io`. `procfs`'s
+/// `Process::io()` allocates a `HashMap` with a `String` key per counter; we
+/// need two, so parse just those `name: value` lines.
 fn read_io_bytes(pid: i32) -> std::io::Result<(u64, u64)> {
     let text = std::fs::read_to_string(format!("/proc/{pid}/io"))?;
     let mut read_bytes: Option<u64> = None;
@@ -318,10 +310,8 @@ fn read_io_bytes(pid: i32) -> std::io::Result<(u64, u64)> {
     }
 }
 
-/// Whether `/proc/[pid]/io` should be read for a process with owner `ruid`
-/// while running as `current_uid`. The file is only readable for the
-/// process's owner or root, so it is only attempted when the process is
-/// owned by the current user, or when running as root (uid 0).
+/// Whether `/proc/[pid]/io` is readable for owner `ruid` while running as
+/// `current_uid`: only the process owner or root may read it.
 fn should_read_io(current_uid: u32, ruid: u32) -> bool {
     current_uid == 0 || ruid == current_uid
 }
@@ -366,10 +356,10 @@ mod tests {
         assert!(!list.show_all);
     }
 
-    /// Refreshing fills the detail-pane "free tier" fields from the already-
-    /// read `stat`/`cmdline`: our own process's row must carry a full command
-    /// line, a valid state letter, ≥ 1 thread, a sane nice, a PPID, an
-    /// absolute RSS, and a birth time in the recent past.
+    /// Refreshing fills the detail-pane "free tier" fields from the already-read
+    /// `stat`/`cmdline`: our own row must carry a full command line, a valid state
+    /// letter, ≥ 1 thread, a sane nice, a PPID, an absolute RSS and a recent
+    /// birth time.
     #[test]
     fn test_refresh_populates_detail_fields_for_our_own_process() {
         // Our process is `cargo test`, which is the current user, so it is
@@ -420,10 +410,8 @@ mod tests {
         );
     }
 
-    /// `TaskMgrProcess` defaults its detail-pane fields to "unknown" when
-    /// constructed directly (`new`), so a fixture row renders blanks, but a
-    /// real `stat` (via `build_task_mgr_process`) fills the state, threads,
-    /// nice, and PPID.
+    /// `TaskMgrProcess::new` defaults the detail fields to "unknown", so a
+    /// fixture row renders blanks while a real `stat` fills them.
     #[test]
     fn test_new_defaults_detail_fields_unknown_but_stat_fills_them() {
         let default_row = TaskMgrProcess::new("x".into(), 1, 0, "u".into(), 0.0);

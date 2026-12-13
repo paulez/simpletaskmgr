@@ -1,8 +1,6 @@
-//! Live CPU status readouts: current frequency and temperature, read from the
-//! Linux `sysfs` interfaces. Frequency comes from the `cpufreq` driver on core
-//! 0; temperature from the CPU's `hwmon` sensor. Both degrade gracefully to
-//! `None` when the source is absent (e.g. running in a container without the
-//! driver), so the UI can show a blank placeholder instead of failing.
+//! Live CPU frequency and temperature readouts from the Linux `sysfs`
+//! interfaces (`cpufreq` on core 0, the CPU `hwmon` sensor). Both degrade to
+//! `None` when the source is absent, so the UI shows a blank placeholder.
 
 use std::path::{Path, PathBuf};
 use std::sync::Once;
@@ -87,24 +85,16 @@ pub fn format_freq(mhz: f64) -> String {
     }
 }
 
-/// Returns `true` when `name` identifies a CPU temperature sensor.
-///
-/// CPU sensors are named after their architecture driver (`coretemp`, `k10temp`,
-/// `zenpower`, `cpu`). Non-CPU sensors (GPU, NVMe, motherboard chips) are
-/// deliberately excluded so a CPU task manager never reports a disk or GPU
-/// temperature.
+/// Whether `name` is a CPU temperature sensor: sensors are named after their
+/// driver (`coretemp`, `k10temp`, `zenpower`, `cpu`); GPU/NVMe/chipset ones are
+/// excluded on purpose.
 pub fn is_cpu_sensor(name: &str) -> bool {
     matches!(name, "cpu" | "coretemp" | "k10temp" | "zenpower")
 }
 
-/// The hottest reading, in °C, across a `hwmon` sensor's `tempN_input` files
-/// (each holds a millidegree value). Returns the maximum, dividing by 1000.
-///
-/// Returns `None` if no `tempN_input` file parses to a finite value.
-///
-/// Reads are performed from a snapshot of the directory listing so this is
-/// safe against concurrent `hwmon` changes; only the hottest value is kept
-/// since that is the value a user cares about (the "CPU is this hot" number).
+/// Hottest °C across a `hwmon` sensor's `tempN_input` files (millidegrees), or
+/// `None` when none parses. The listing is snapshotted first, so concurrent
+/// `hwmon` changes can't break the scan.
 pub fn hottest_temp_c(sensor_dir: &Path) -> Option<f64> {
     let Ok(entries) = std::fs::read_dir(sensor_dir) else {
         return None;
@@ -143,12 +133,8 @@ fn read_name(dir: &Path) -> Option<String> {
         .map(|n| n.trim().to_string())
 }
 
-/// Scans `base` (an `hwmon` root directory) for the first sensor whose
-/// `name` is a CPU sensor, returning the directory that holds its
-/// `tempN_input` files.
-///
-/// A sensor whose `name` can't be read is skipped, not fatal: one unreadable
-/// sensor must not abort the scan and hide a CPU sensor that comes later.
+/// First sensor in `base` (an `hwmon` root) whose `name` is a CPU sensor. An
+/// unreadable `name` is skipped, not fatal.
 fn pick_cpu_hwmon(base: &Path) -> Option<PathBuf> {
     for dir in list_subdirs(base, "hwmon") {
         if let Some(name) = read_name(&dir) {
@@ -215,11 +201,8 @@ fn sensor_label_is_cpu(dir: &Path) -> bool {
     false
 }
 
-/// Fallback CPU-sensor discovery by `tempN_label` (see
-/// [`sensor_label_is_cpu`]), for when no sensor `name` is recognised by
-/// [`pick_cpu_hwmon`]. Sensors that are clearly not the CPU (disk/GPU) are
-/// skipped so the fallback never reports a disk or GPU temperature as the
-/// CPU's.
+/// Fallback CPU-sensor discovery by `tempN_label` (see [`sensor_label_is_cpu`]),
+/// used when no sensor `name` is recognised.
 fn pick_cpu_hwmon_by_label(base: &Path) -> Option<PathBuf> {
     for dir in list_subdirs(base, "hwmon") {
         if let Some(name) = read_name(&dir) {
@@ -234,17 +217,10 @@ fn pick_cpu_hwmon_by_label(base: &Path) -> Option<PathBuf> {
     None
 }
 
-/// The current CPU temperature in **°C**, or `None` when no CPU `hwmon`
-/// sensor is available (common in VMs and containers).
-///
-/// Tries several sources and returns the first that yields a reading: first
-/// by driver `name` (k10temp/coretemp/…), then by `tempN_label`. The
-/// temperature and the source it came from are logged (`debug!`) so a wrong or
-/// missing reading stays diagnosable. When nothing is usable, the full scan is
-/// reported with a single `warn!` **per session** and at `debug!` afterwards:
-/// having no CPU sensor is the normal, permanent state of a VM or container,
-/// and this function runs on every sampling tick — warning per tick spams the
-/// log with a condition the user cannot act on.
+/// Current CPU temperature in **°C**, or `None` when no CPU `hwmon` sensor is
+/// available (common in VMs and containers). Tries the driver `name` first, then
+/// `tempN_label`; a total miss warns once per session and `debug!s` afterwards,
+/// since a sensor-less host is a permanent state and this runs every tick.
 pub fn read_cpu_temp_c() -> Option<f64> {
     let base = Path::new(HWMON_DIR);
 
@@ -285,16 +261,9 @@ pub fn read_cpu_temp_c() -> Option<f64> {
 /// the first one is surfaced at warn level.
 static CPU_TEMP_MISS_WARN: Once = Once::new();
 
-/// Whether **at least one** of the two CPU-sensor sources is readable right
-/// now: the `cpufreq` interface (core-0 frequency) or a CPU `hwmon` sensor
-/// (temperature).
-///
-/// The UI probes this once at startup to decide whether the "CPU Freq &
-/// Temp" chart pane is worth showing: these sources are present from boot
-/// and never appear mid-session (unlike a runtime-PM-suspended GPU), so on
-/// a host where both reads fail — a VM or container is the common case —
-/// every sample would be `None` for the whole session and the pane would
-/// plot nothing.
+/// Whether at least one CPU-sensor source is readable right now (`cpufreq` or a
+/// CPU `hwmon` sensor). Probed once at startup to decide whether the "CPU Freq
+/// & Temp" pane is worth showing; these sources never appear mid-session.
 pub fn cpu_sensors_available() -> bool {
     read_cpu0_freq_mhz().is_some() || read_cpu_temp_c().is_some()
 }

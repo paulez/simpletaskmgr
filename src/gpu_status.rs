@@ -1,24 +1,14 @@
-//! GPU status readouts: utilization, VRAM, and temperature.
-//!
-//! The metrics for the representative (lowest-numbered AMD) card come from
-//! the `amdgpu` sysfs interface (`/sys/class/drm/cardN/device`) — plain
-//! stat files and a hwmon temperature probe, no subprocess at all.
-//! Consistent with core 0 being the representative CPU.
-//!
-//! Every read degrades gracefully to `None` on a host without a readable
-//! AMD GPU, so the UI can hide its tab and the sampler can carry the
-//! previous reading forward.
+//! GPU status readouts: utilization, VRAM and edge temperature from the
+//! `amdgpu` sysfs interface (`/sys/class/drm/cardN/device`), with no
+//! subprocess. Every read degrades to `None` on a host without a readable
+//! AMD GPU, so the UI can hide the tab and carry the previous reading forward.
 
 use std::path::{Path, PathBuf};
 
 use crate::sysfs::{list_subdirs, read_f64_file};
 
-/// A single GPU card's status reading. `use_pct` and `vram_pct` are 0–100
-/// percentages; `temp_c` is the edge-sensor temperature in °C.
-///
-/// Fields map to sysfs sources: `use_pct` ↔ `gpu_busy_percent`; `vram_pct`
-/// ↔ `mem_info_vram_used` ÷ `mem_info_vram_total`; `temp_c` ↔ hwmon
-/// `temp1_input`.
+/// A single GPU card's reading: `use_pct` (`gpu_busy_percent`), `vram_pct`
+/// (`mem_info_vram_used / total`), `temp_c` (hwmon `temp1_input`).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuSample {
     /// GPU utilization percent (0–100).
@@ -29,16 +19,10 @@ pub struct GpuSample {
     pub temp_c: f64,
 }
 
-/// Reads GPU status from the `amdgpu` `sysfs` interface (no subprocess):
-/// `gpu_busy_percent` for utilization, the `mem_info_vram_used/total` pair
-/// for VRAM, and a hwmon `temp*_input` probe for the edge temperature.
-///
-/// Unlike a single-card probe, this walks `/sys/class/drm` in card-number
-/// order and reports the *first* card with a complete `amdgpu` reading — so
-/// on a hybrid system where the iGPU is `card0`, the discrete AMD card
-/// (`card1`/`card2`/…) is found and reported. Returns `None` when the `drm`
-/// class is unavailable or no card reads completely (see `read_sysfs_card`
-/// for the all-or-nothing policy).
+/// Read GPU status from `amdgpu` sysfs (no subprocess). Walks `/sys/class/drm`
+/// in card order and reports the *first* card with a complete reading, so a
+/// hybrid system whose iGPU is `card0` still finds the discrete card. `None`
+/// when no card reads completely.
 pub fn read_gpu_card() -> Option<GpuSample> {
     read_sysfs_drm(Path::new("/sys/class/drm"))
 }
@@ -73,11 +57,8 @@ fn read_sysfs_drm(drm_root: &Path) -> Option<GpuSample> {
     None
 }
 
-/// Reads one complete sample from a single `cardN/device` directory.
-///
-/// All three metrics are required: a failed read must not be confused with
-/// a real `0%` reading, so a card missing any one of the values yields
-/// `None` rather than a partial sample.
+/// Read one complete sample from a single `cardN/device` directory. All three
+/// metrics are required: a failed read must never look like a real `0%`.
 fn read_sysfs_card(device: &Path) -> Option<GpuSample> {
     let use_pct = read_f64_file(&device.join("gpu_busy_percent"))?;
     let vram_used = read_f64_file(&device.join("mem_info_vram_used"))?;
@@ -132,14 +113,9 @@ fn read_temp_input(hwmon: &Path) -> Option<f64> {
     })
 }
 
-/// Whether a GPU is available *for us to sample* — i.e. the `amdgpu` sysfs
-/// interface reports a readable card. Called exactly once at startup by the
-/// UI: when `false` the UI hides the GPU tab and the sampler skips the
-/// per-tick reads entirely.
-///
-/// This is the same read path as [`read_gpu_card`]; the name is what the UI
-/// reads, the helper is what the sampler reads — both mean "the read we need
-/// will succeed at least sometimes."
+/// Whether the `amdgpu` sysfs reports a readable card right now. Called once at
+/// startup: when `false` the UI hides the GPU tab and the sampler skips the
+/// per-tick reads.
 pub fn gpu_available() -> bool {
     read_gpu_card().is_some()
 }

@@ -4,18 +4,12 @@ use simplelog::*;
 
 use gtk4::prelude::*;
 
-/// Application id, used as the `GApplication` id **and** the file name of the
-/// desktop entry in `share/`. Shells attribute the running window to the
-/// entry (Wayland: by exactly this name; X11: via WM_CLASS, which GTK
-/// derives from it) and show its `Icon=`, so the entry file must stay named
-/// `<APP_ID>.desktop`. The tests below pin both properties, and the
-/// `Icon=` ↔ window-icon-name link is pinned in `src/ui.rs`.
+/// Application id: the `GApplication` id **and** the desktop entry's file name in
+/// `share/`. Shells attribute the window to the entry by exactly this name, so
+/// `share/<APP_ID>.desktop` must be renamed if the id ever changes.
 pub const APP_ID: &str = "org.simpletaskmgr.simpletaskmgr";
 
-/// Resolve the log level from the program arguments.
-///
-/// `-v` (verbose) enables `debug`; otherwise the default is `warn`, so
-/// running the app as-is stays quiet on stdout.
+/// Resolve the log level: `-v` enables `debug`, otherwise `warn`.
 fn log_level_for(args: &[String]) -> LevelFilter {
     if args.iter().any(|a| a == "-v") {
         LevelFilter::Debug
@@ -81,10 +75,8 @@ mod tests {
         assert_eq!(out, expected_vec);
     }
 
-    /// A `GApplication` id needs two or more dot-separated non-empty
-    /// components (reverse-DNS style). A bad id is rejected by GLib at
-    /// runtime and would break the app on every start, so the well-formedness
-    /// of this constant stays covered by a unit test.
+    /// A `GApplication` id needs two or more dot-separated non-empty components;
+    /// GLib rejects a malformed one at runtime, so a test pins this constant.
     #[test]
     fn test_app_id_is_well_formed() {
         let components: Vec<&str> = APP_ID.split('.').collect();
@@ -95,9 +87,8 @@ mod tests {
         );
     }
 
-    /// The desktop entry is named after the application id (`<APP_ID>.desktop`)
-    /// so shells and docks attribute the running window to it. If the id
-    /// ever changes, the entry file must be renamed with it.
+    /// The entry file is named after the application id; renaming the id means
+    /// renaming the file.
     #[test]
     fn test_desktop_entry_named_after_app_id() {
         let entry = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/share/"))
