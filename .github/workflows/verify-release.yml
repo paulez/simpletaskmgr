@@ -1,0 +1,101 @@
+# Post-release artifact verification (doc/TEST_AND_RELEASE_PLAN.md §5).
+#
+# Downloads the assets of an already-published release and verifies, on a
+# clean Debian 13 container (the same distro CI builds on, but with NO
+# repo code — only the published artifacts):
+#
+#   1. SHA256SUMS verifies against the downloaded files
+#   2. the tarball binary runs against the distro GTK 4.18 runtime
+#      (launches under headless cage, renders, gets grimmed)
+#   3. the AppImage runs FUSE-free (APPIMAGE_EXTRACT_AND_RUN)
+#
+# Manual trigger only (workflow_dispatch): run it after a release is
+# published to confirm the artifacts are installable, not just built.
+name: Verify release artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify (e.g. v1.0.0)"
+        required: true
+        type: string
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    container:
+      image: debian:trixie
+      options: --user root
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+    - name: Install runtime and test dependencies
+      run: |
+        apt-get update
+        # Only the *runtime* GTK: the point of this job is that the
+        # tarball binary works on a stock Debian 13 desktop's GTK,
+        # without dev headers or a Rust toolchain.
+        apt-get install -y --no-install-recommends \
+          ca-certificates curl libgtk-4-1 cage grim procps file
+
+    - name: Download the published assets
+      run: |
+        mkdir -p /work && cd /work
+        curl -sSL -o SHA256SUMS \
+          "https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}/SHA256SUMS"
+        # SHA256SUMS lists exactly the two binary artifacts; verify both.
+        for f in $(awk '{print $2}' SHA256SUMS); do
+          curl -sSL -o "$f" \
+            "https://github.com/${{ github.repository }}/releases/download/${{ inputs.tag }}/$f"
+        done
+        sha256sum -c SHA256SUMS
+
+    - name: Run the tarball binary against distro GTK 4
+      run: |
+        set -euo pipefail
+        cd /work
+        tar xzf simpletaskmgr-*-x86_64-linux.tar.gz
+        bin=$(find . -type f -name simpletaskmgr -perm -u+x | head -1)
+        chmod +x "$bin"
+        echo "binary: $bin ($(file -b "$bin" | cut -c1-60))"
+        CR="$(mktemp -d)"; export XDG_RUNTIME_DIR="$CR"
+        WLR_BACKENDS=headless cage -- "./$bin" >/tmp/tar.log 2>&1 &
+        CAGE=$!
+        ok=0; for _ in $(seq 1 60); do [ -S "$CR/wayland-0" ] && { ok=1; break; }; sleep 0.2; done
+        [ "$ok" = 1 ] || { echo "::error::cage did not come up"; cat /tmp/tar.log; exit 1; }
+        pid=""; for _ in $(seq 1 90); do pid="$(pgrep -x simpletaskmgr || true)"; [ -n "$pid" ] && break; sleep 0.25; done
+        [ -n "$pid" ] || { echo "::error::tarball binary did not launch"; cat /tmp/tar.log; exit 1; }
+        echo "tarball OK: pid=$pid comm=$(cat /proc/$pid/comm)"
+        sleep 3
+        WAYLAND_DISPLAY=wayland-0 grim /work/tarball_render.png
+        test -s /work/tarball_render.png && echo "screenshot: $(du -h /work/tarball_render.png | cut -f1)"
+        pkill -x simpletaskmgr || true; kill $CAGE 2>/dev/null || true
+
+    - name: Run the AppImage FUSE-free
+      run: |
+        set -euo pipefail
+        cd /work
+        app=$(ls simpletaskmgr-*.AppImage)
+        chmod +x "$app"
+        CR="$(mktemp -d)"; export XDG_RUNTIME_DIR="$CR"
+        APPIMAGE_EXTRACT_AND_RUN=1 WLR_BACKENDS=headless cage -- "./$app" >/tmp/app.log 2>&1 &
+        CAGE=$!
+        ok=0; for _ in $(seq 1 60); do [ -S "$CR/wayland-0" ] && { ok=1; break; }; sleep 0.2; done
+        [ "$ok" = 1 ] || { echo "::error::cage did not come up (AppImage)"; cat /tmp/app.log; exit 1; }
+        pid=""; for _ in $(seq 1 90); do pid="$(pgrep -x simpletaskmgr || true)"; [ -n "$pid" ] && break; sleep 0.25; done
+        [ -n "$pid" ] || { echo "::error::AppImage did not launch"; cat /tmp/app.log; exit 1; }
+        echo "AppImage OK: pid=$pid"
+        sleep 3
+        WAYLAND_DISPLAY=wayland-0 grim /work/appimage_render.png
+        test -s /work/appimage_render.png && echo "screenshot: $(du -h /work/appimage_render.png | cut -f1)"
+        pkill -x simpletaskmgr || true; kill $CAGE 2>/dev/null || true
+
+    - name: Upload the verification screenshots
+      uses: actions/upload-artifact@v4
+      with:
+        name: verify-${{ inputs.tag }}-render
+        path: |
+          /work/tarball_render.png
+          /work/appimage_render.png
+        if-no-files-found: error
