@@ -64,3 +64,30 @@ Expected: **−400 to −600 test lines**.
 ## Net estimate
 
 ~10.3k src lines → ~7.5k, one fewer direct dependency.
+
+## Status — complete (all gates green per step)
+
+| Step | Commit | Result |
+|------|--------|--------|
+| 0 — drop rocm-smi | `5046e09` | `gpu_status.rs` 676 → 287; `serde_json` dep removed; −446 lines net |
+| 1 — data-driven charts | `a0a1296` | `usage_graph.rs` 2157 → 2104: one `pane_model()` + one `paint_model()` replace the per-pane paint paths |
+| 2 — shared sysfs helpers | `5fd98c6` | new `src/sysfs.rs` (41 lines); cpu/gpu collectors share `read_f64_file` / `list_subdirs` |
+| 3 — one graph-row builder | `e5de28b` | `ui.rs` 1600 → 1573: `build_graph_row` + const pane tables replace three near-identical builders; readout resolved once per pane |
+| 4 — shared test harness | `20355aa` | `tests/common/mod.rs`: `run_gtk` ×3 and `collect` ×2 deduped; tests/ 2930 → 2013 |
+
+Actual totals: **src 10,280 → 9,827 lines; tests 2,930 → 2,013 lines**, one
+fewer dependency (`serde_json`).
+
+Deviations from the original estimates, for the record:
+
+- **Step 1** yielded less than the −800 estimate: the file was already a set of
+  small pure functions; the remaining bulk is per-series geometry and doc
+  comments, not duplication. The `pane_model`/`paint_model` consolidation is
+  the real win (one renderer, one axis-stack path).
+- **Step 2** was scoped down after Step 0: post-rocm-removal the collectors no
+  longer share enough shape (their sample structs and sampling cadences
+  genuinely differ) to justify a trait/generic layer. Only the sysfs read
+  helpers were duplicated — those moved to `src/sysfs.rs`.
+- **Step 3** found `process_view.rs` already data-driven (`Self::COLUMNS`
+  table); the real duplication was the three graph-row builders in `ui.rs`,
+  now merged.
