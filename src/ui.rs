@@ -16,23 +16,18 @@ use crate::usage_graph::{paint_usage_chart, ChartConfig, ChartPane};
 
 const CSS: &str = include_str!("ui.css");
 
-/// The name the window publishes as its icon (`Gtk::Window::set_icon_name`).
-/// The same name must exist in the user's icon theme (see
-/// `tools/local_install_dock_icon.sh`) and in the `Icon=` line of the desktop
-/// entry in `share/` — docks and X11 taskbars resolve the running app to
-/// the entry and read its icon from the theme; a drift in any of the three
-/// places means no icon, and tests below pin the two in-repo copies down.
+/// The name the window publishes as its icon. The same name must exist in the
+/// user's icon theme and in the `share/` desktop entry's `Icon=`, or docks show
+/// none; tests pin the two in-repo copies.
 pub const WINDOW_ICON_NAME: &str = "simpletaskmgr";
 
-/// The canonical rasterized icon, embedded so the tests can verify
-/// decodability without a display or CWD dependence and so an icon-theme
-/// install always ships valid bytes. A 128×128 render of
-/// `icons/simpletaskmgr.svg` (kept next to the PNGs).
+/// The canonical rasterized icon, embedded so tests can verify decodability
+/// without a display or a CWD dependency.
 #[cfg(test)]
 const WINDOW_ICON_PNG: &[u8] = include_bytes!("../icons/simpletaskmgr-128.png");
 
-/// Decode the embedded icon without a display: returns the rasterized
-/// width/height, or `None` if the embedded bytes are corrupt.
+/// Decode the embedded icon without a display: `(width, height)`, or `None` if
+/// the bytes are corrupt.
 #[cfg(test)]
 fn window_icon_dimensions() -> Option<(i32, i32)> {
     let bytes = gtk4::glib::Bytes::from_static(WINDOW_ICON_PNG);
@@ -43,9 +38,8 @@ fn window_icon_dimensions() -> Option<(i32, i32)> {
         .map(|icon| (icon.width(), icon.height()))
 }
 
-/// The widgets the `Settings` popover exposes so its change handlers and
-/// the reset path can address them without name lookup. Returned by
-/// [`build_window`] so tests and automation can drive the popover directly.
+/// The widgets of the `Settings` popover, so handlers and the reset path can
+/// address them without a name lookup.
 pub struct SettingsWidgets {
     /// The toolbar button that opens the popover
     pub button: gtk4::MenuButton,
@@ -72,57 +66,32 @@ pub struct State {
     pub settings: UserSettings,
     /// Where the settings are saved (`settings.toml` path)
     pub save_path: std::path::PathBuf,
-    /// Total number of [`State::refresh`] calls this state has performed.
-    /// Cadence diagnostic: a correctly wired tick performs **exactly one**
-    /// refresh — a second per tick shrinks the CPU-delta window to the
-    /// first refresh's own duration, inflating every reported %CPU (the
-    /// cadence test in `tests/process_view_gtk.rs` pins this down).
+    /// Number of [`State::refresh`] calls: a correct tick performs **exactly
+    /// one** (a second per tick shrinks the CPU-delta window and inflates %CPU).
     pub refresh_count: u64,
     /// The active refresh timer, so it can be cancelled when the interval
     /// setting changes
     pub timer_id: Cell<Option<glib::SourceId>>,
-    /// Chart axes + series geometry, built once per `State` (immutable for
-    /// the session): top-of-axis frequency (MHz, from `scaling_max_freq`)
-    /// and memory (MB, from `/proc/meminfo` `MemTotal`), plus the fill and
-    /// capacity constants pinned in [`chart_config`]. Built once instead of
-    /// per draw so the pane draw funcs can't drift from the session config.
+    /// Chart axis + series geometry, built once per `State` so the pane draw
+    /// funcs cannot drift from the session config.
     pub chart_cfg: ChartConfig,
-    /// `true` when a GPU is present and readable through the `amdgpu` sysfs
-    /// interface. Probed once at startup;
-    /// while `false` it is re-probed on the [`GPU_REPROBE_EVERY_TICKS`]
-    /// cadence, so a card that becomes readable *later* turns GPU sampling —
-    /// and the UI's tab — on without a restart (see [`State::refresh_gpu`]).
-    /// When `false`, the UI hides its tab entirely and the per-tick sampler
-    /// skips the GPU read, and `push_sample` receives `None` to carry over
-    /// the (never-set) GPU fields.
+    /// A GPU is present and readable through the `amdgpu` sysfs interface. While
+    /// `false` it is re-probed on the [`GPU_REPROBE_EVERY_TICKS`] cadence, so a
+    /// card that becomes readable later turns GPU sampling and the tab on without
+    /// a restart.
     pub gpu_available: bool,
-    /// `true` when at least one source behind the "CPU Freq & Temp" pane is
-    /// readable: the core-0 `cpufreq` interface (frequency) or a CPU `hwmon`
-    /// sensor (temperature). Probed once at startup via
-    /// [`crate::cpu_status::cpu_sensors_available`]; when `false` (a VM or
-    /// container — the normal state there, not a fault) the pane is omitted
-    /// from the CPU graph row, since every freq/temp sample would be `None`
-    /// for the whole session.
+    /// At least one CPU freq/temp source is readable; when `false` (a VM or
+    /// container) the pane is omitted from the CPU graph row.
     pub cpu_sensors_available: bool,
 }
 
-/// How often a state that found **no** readable GPU at startup walks
-/// `/sys/class/drm` again, in refresh ticks.
-///
-/// The startup probe is the only GPU read such a host ever performs, so
-/// without a re-probe the GPU feature can never turn on inside a running
-/// session. That matters on a hybrid laptop: the discrete card is
-/// runtime-PM-suspended (its `gpu_busy_percent` and hwmon sensors answer
-/// `-EBUSY`) and is only readable once a game wakes it — a card that is
-/// asleep, unbound, or passed through to a VM at launch. 20 ticks is ~30 s
-/// at the default 1.5 s interval, and one walk costs a `read_dir` plus a
-/// handful of in-kernel value reads (no subprocess), so the cadence is
-/// invisible next to the per-tick `/proc` walk.
+/// Refresh ticks between re-probes of `/sys/class/drm` on a host that started up
+/// with no readable GPU: without a re-probe a hybrid laptop's runtime-PM-
+/// suspended discrete card could never turn the feature on mid-session.
 pub const GPU_REPROBE_EVERY_TICKS: u64 = 20;
 
-/// Whether refresh tick `refresh_count` (the 1-based [`State::refresh_count`])
-/// is a GPU re-probe tick. Pure, so the cadence is pinned by unit tests
-/// without a live `/sys`.
+/// Whether refresh tick `refresh_count` is a GPU re-probe tick. Pure, so the
+/// cadence is unit-testable without a live `/sys`.
 pub fn gpu_reprobe_due(refresh_count: u64) -> bool {
     refresh_count > 0 && refresh_count.is_multiple_of(GPU_REPROBE_EVERY_TICKS)
 }
@@ -134,9 +103,9 @@ pub enum KillStatus {
     Sent,
     /// No process was selected.
     NoSelection,
-    /// The signal was **refused before delivery**: between the last refresh
-    /// and the click the process left and its PID was already reused, so
-    /// delivering would have hit a different (younger) process (TOCTOU).
+    /// The signal was **refused before delivery**: the process left between the
+    /// last refresh and the click and its PID was reused, so delivering would
+    /// have hit a different process (TOCTOU).
     Reused {
         /// The signal that was requested.
         signal: Signal,
@@ -149,8 +118,7 @@ pub enum KillStatus {
         signal: Signal,
         /// The pid the signal was aimed at.
         pid: i32,
-        /// The OS error from `kill(2)` (e.g. EPERM for a process owned by
-        /// another user, ESRCH if it already left).
+        /// The OS error from `kill(2)` (e.g. EPERM, ESRCH).
         cause: std::io::Error,
     },
 }
@@ -169,18 +137,8 @@ impl Default for State {
 }
 
 impl State {
-    /// Constructs state that loads and persists settings at `path`.
-    /// Production code uses the conventional location via [`State::new`];
-    /// tests point this at a temporary path so they never touch the real
-    /// configuration file.
-    ///
-    /// On a GPU host this probes the GPU sysfs interface once and samples
-    /// it; on a non-GPU host the probe degrades cleanly (the sysfs path is
-    /// unit-testable, with no subprocess involved). The `/proc/[pid]` walk
-    /// in `ProcessList::init()` is the
-    /// other expensive live
-    /// I/O call — both are exercised by integration tests, not unit tests
-    /// (see `tests/integration_tests.rs`).
+    /// Construct state that loads and persists settings at `path` (tests use a
+    /// temporary path). Probes the GPU once and takes one initial sample.
     pub fn with_settings_path(path: std::path::PathBuf) -> Self {
         let settings = UserSettings::load(&path);
         let mut process_list = ProcessList::init();
@@ -210,21 +168,9 @@ impl State {
         }
     }
 
-    /// Test-safe constructor: builds a `State` around a **fixed** process
-    /// list (fixture data) so **no** GPU backend read occurs **and no live
-    /// `/proc/[pid]` walk** happens at construction time — `processes` is
-    /// populated directly from `items`, not from the live filesystem.
-    ///
-    /// `metrics` is created empty (no initial `push_sample`) so the caller
-    /// decides exactly which samples to push — this is what lets unit tests
-    /// assert on `metrics.history()` without a live `/proc/stat` or
-    /// `/proc/meminfo` read.
-    ///
-    /// No `refresh` is triggered, so no CPU/freq/disk live reads happen
-    /// either. Only the `UserSettings` load from disk (a single small file,
-    /// already tested separately in `settings.rs`) and the one-shot
-    /// `/sys` freq + `/proc/meminfo` "domain max" reads remain; both degrade
-    /// gracefully on any host and do not walk the process table.
+    /// Test-safe constructor around a **fixed** process list: no GPU read and no
+    /// live `/proc/[pid]` walk, and `metrics` starts empty so the caller decides
+    /// which samples exist.
     pub fn with_processes(path: std::path::PathBuf, items: Vec<ProcessItem>) -> Self {
         let settings = UserSettings::load(&path);
         let mut process_list = ProcessList::new();
@@ -248,19 +194,13 @@ impl State {
         }
     }
 
-    /// Returns the id of the running refresh timer, if any, and clears the
-    /// slot. `build_window` fills the slot; the timer-callback and
-    /// interval-change paths take it out when they swap sources.
+    /// Take the running refresh timer's id, clearing the slot.
     pub fn take_timer_id(&self) -> Option<glib::SourceId> {
         self.timer_id.take()
     }
 
-    /// Runs one refresh tick: re-reads the process list from `/proc`, samples
-    /// the GPU (reading every tick once a card is readable, re-probing on a
-    /// cadence while none is), and pushes one CPU/mem/freq/temp/disk
-    /// sample onto `metrics`. This is the live-I/O entry point the unit
-    /// tests must avoid — the integration tests (which run in a single
-    /// process outside the parallel test pool) exercise it instead.
+    /// Runs one refresh tick: re-read `/proc`, sample the GPU, and push one
+    /// CPU/mem/freq/temp/disk sample. Live I/O — unit tests avoid it.
     pub fn refresh(&mut self) {
         self.refresh_count += 1;
         // One `/proc/meminfo` read per tick feeds the memory series; the same
@@ -279,15 +219,8 @@ impl State {
         self.metrics.push_sample(gpu, mem_used_pct, cpu_temp);
     }
 
-    /// Samples the GPU for one tick, re-probing for a card that appeared
-    /// after startup while none is readable.
-    ///
-    /// `probe` is injected so this stays hermetic and unit-testable: the
-    /// production caller passes [`crate::gpu_status::read_gpu_card`], tests
-    /// pass a fixture. At most **one** probe runs per tick — the tick that
-    /// flips `gpu_available` to `true` returns the reading it just took
-    /// instead of reading the backend a second time. Once a card is readable
-    /// the sample is taken every tick, with no throttling.
+    /// Sample the GPU for one tick, re-probing for a late-appearing card. `probe`
+    /// is injected so this stays unit-testable; at most one probe runs per tick.
     pub fn refresh_gpu(
         &mut self,
         probe: &dyn Fn() -> Option<crate::gpu_status::GpuSample>,
@@ -306,8 +239,7 @@ impl State {
         sample
     }
 
-    /// Sets the show-all filter and persists it. Caller is responsible for
-    /// refreshing + republishing so the change takes effect immediately.
+    /// Set and persist the show-all filter. The caller refreshes to apply it.
     pub fn set_show_all(&mut self, show_all: bool) {
         if self.settings.show_all != show_all {
             self.settings.show_all = show_all;
@@ -316,9 +248,8 @@ impl State {
         self.process_list.set_show_all(show_all);
     }
 
-    /// Sets the refresh-interval preset and persists it. The caller restarts
-    /// the running timer (see `take_timer_id`) so the new period applies
-    /// immediately. Returns whether the value actually changed.
+    /// Set and persist the refresh interval; returns whether it changed, so the
+    /// caller knows to restart the timer.
     pub fn set_refresh_interval(&mut self, interval: RefreshInterval) -> bool {
         if self.settings.refresh != interval {
             self.settings.refresh = interval;
@@ -329,9 +260,7 @@ impl State {
         }
     }
 
-    /// Resets all settings to defaults, applies them, and persists. Returns
-    /// whether the refresh interval changed (so the caller knows it must
-    /// restart the running timer).
+    /// Reset all settings to defaults; returns whether the interval changed.
     pub fn reset_settings(&mut self) -> bool {
         let defaults = UserSettings::default();
         self.set_show_all(defaults.show_all);
@@ -344,21 +273,14 @@ impl State {
         }
     }
 
-    /// Sends `sig` to `selected_pid`. Integration tests exercise the full
-    /// kill + refresh path; unit tests assert only the pure-control-flow
-    /// branch (no live I/O).
+    /// Sends `sig` to `selected_pid`, guarding against a reused PID (TOCTOU).
     pub fn kill(&mut self, sig: Signal) -> KillStatus {
         match self.selected_pid {
             None => KillStatus::NoSelection,
             Some(pid) => {
-                // TOCTOU guard (C1): the row holds the `starttime` token of
-                // the process the user *saw*. If the live occupant of that
-                // PID carries a different token, the original has left and
-                // this PID belongs to a stranger — refuse to signal it.
-                // A missing row (unknown) or an unreadable live stat falls
-                // through: `kill(2)` will then produce the real answer
-                // (typically ESRCH for a dead PID, EPERM for a foreign one),
-                // which is strictly more information than guessing here.
+                // TOCTOU guard: the row holds the `starttime` of the process the
+                // user *saw*. If the live occupant of that PID differs, the
+                // original left and this PID belongs to a stranger — refuse.
                 if let (Some(snapshot), Some(live)) = (
                     self.process_list
                         .processes
@@ -378,9 +300,8 @@ impl State {
                     Err(e) => KillStatus::Failed {
                         signal: sig,
                         pid,
-                        // `send_signal` wraps the `kill(2)` OS error in an
-                        // anyhow context; recover the root cause so the UI can
-                        // distinguish EPERM / ESRCH / anything else.
+                        // Recover the root `kill(2)` error so the UI can tell
+                        // EPERM / ESRCH apart.
                         cause: e
                             .root_cause()
                             .downcast_ref::<std::io::Error>()
@@ -396,10 +317,8 @@ impl State {
     }
 }
 
-/// The error pop-up's title and detail for a kill that was refused because
-/// the PID was reused (TOCTOU): the selected process is simply gone, and no
-/// signal was sent — the wording must say that rather than implying a
-/// delivery failure.
+/// Error pop-up wording for a kill refused because the PID was reused: the
+/// process is simply gone and no signal was sent.
 pub fn describe_reused(sig: Signal, pid: i32) -> (String, String) {
     let name = sig.name();
     (
@@ -411,10 +330,8 @@ pub fn describe_reused(sig: Signal, pid: i32) -> (String, String) {
     )
 }
 
-/// The error pop-up's title and detail for a failed signal delivery.
-/// `kill(2)`'s specific errors get a plain-language line; the user's
-/// real-world case (signalling a process owned by another user, EPERM)
-/// is spelled out.
+/// Error pop-up wording for a failed signal delivery, with a plain-language
+/// line per `kill(2)` errno.
 pub fn describe_failure(sig: Signal, pid: i32, cause: &std::io::Error) -> (String, String) {
     let name = sig.name();
     match cause.raw_os_error() {
@@ -436,15 +353,10 @@ pub fn describe_failure(sig: Signal, pid: i32, cause: &std::io::Error) -> (Strin
     }
 }
 
-/// Show the modal error pop-up for a failed signal delivery, parented to
-/// the main window.
-///
-/// Built from core GTK widgets rather than the `Dialog`/`MessageDialog`
-/// family: GTK deprecated that family (4.10) and its replacement
-/// `gtk4::AlertDialog` exposes no synchronous response hook in our gtk-rs
-/// binding, so a hand-rolled transient, modal window is the simplest
-/// deprecation-free equivalent. The OK button holds only a weak reference
-/// to the window to avoid a signal-handler reference cycle.
+/// Modal error pop-up for a failed signal delivery. Built from core GTK widgets
+/// rather than `MessageDialog`/`AlertDialog`: the family is deprecated in GTK
+/// 4.10 and `AlertDialog` has no synchronous response hook in our binding. The
+/// OK button holds only a weak window reference to avoid a reference cycle.
 pub fn show_failure_popup(window: &impl IsA<gtk4::Window>, title: &str, detail: &str) {
     let dialog = gtk4::Window::builder()
         .transient_for(window)
@@ -481,8 +393,7 @@ pub fn show_failure_popup(window: &impl IsA<gtk4::Window>, title: &str, detail: 
     dialog.present();
 }
 
-/// (Re)starts the refresh timer at the interval currently held in `state`.
-/// Must be called on the main loop thread.
+/// (Re)start the refresh timer at `state`'s interval (main loop thread only).
 fn restart_timer(
     state: &Rc<RefCell<State>>,
     rebuild: &Rc<dyn Fn()>,
@@ -496,14 +407,11 @@ fn restart_timer(
     let rebuild_t = rebuild.clone();
     let graphs = graph_areas.clone();
     let id = glib::timeout_add_local(interval, move || {
-        // One tick = exactly one `rebuild` (= one `State::refresh` + one
-        // view update). A second `state.refresh()` here would shrink the
-        // CPU-delta window of the tick to the first refresh's own duration,
-        // inflating every reported %CPU (see the cadence test).
+        // One tick = exactly one `rebuild`; a second `State::refresh` here would
+        // inflate every reported %CPU.
         rebuild_t();
-        // Read the list every tick rather than snapshotting it at timer start:
-        // a GPU that appears mid-session appends its two panes to this list,
-        // and they must redraw from that tick on without restarting the timer.
+        // Read the list every tick rather than snapshotting it: a GPU that appears
+        // mid-session appends its panes to `graph_areas`.
         for a in graphs.borrow().iter() {
             a.queue_draw();
         }
@@ -512,10 +420,7 @@ fn restart_timer(
     state_t.borrow_mut().timer_id.set(Some(id));
 }
 
-/// Reads the CPU temperature only when the startup probe found at least one
-/// sensor source: on a VM/container with no CPU hwmon sensor the per-tick
-/// walk of `/sys/class/hwmon` can never succeed, so the scan is skipped
-/// entirely and `push_sample` carries the (never-set) `None` forward.
+/// CPU temperature read, skipped entirely on a host with no CPU hwmon sensor.
 fn probe_cpu_temp(sensors_available: bool) -> Option<f64> {
     if sensors_available {
         crate::cpu_status::read_cpu_temp_c()
@@ -524,27 +429,20 @@ fn probe_cpu_temp(sensors_available: bool) -> Option<f64> {
     }
 }
 
-/// Builds the one [`ChartConfig`] for the session: the two axis maxima are
-/// live reads taken once at startup (the 4.0 GHz / 16 GB fallbacks cover
-/// hosts without a `cpufreq` interface or a readable `/proc/meminfo`), and
-/// `fill`/`capacity` are the session-wide series constants — `capacity`
-/// pinned to [`SystemMetrics::MAX_HISTORY`] so the two can't drift apart.
+/// The session's [`ChartConfig`]: axis maxima read once at startup, with
+/// `capacity` pinned to [`SystemMetrics::MAX_HISTORY`].
 fn chart_config() -> ChartConfig {
     ChartConfig {
         freq_max_mhz: crate::cpu_status::read_max_freq_mhz().unwrap_or(4000.0),
         mem_max_mb: crate::metrics::read_mem_total_mb().unwrap_or(16.0 * 1024.0),
-        // 7 samples ≈ 10 s at the default 1.5 s refresh — the time the trace
-        // takes to grow from the left edge to fill the pane width.
+        // 7 samples ≈ 10 s at the default 1.5 s refresh.
         fill: 7,
         capacity: SystemMetrics::MAX_HISTORY,
     }
 }
 
-/// Builds one pane of the split usage-graph row: a short centered title
-/// label above a [`gtk4::DrawingArea`]. The label is a standard GTK `Label`
-/// (theme color, theme font, centered) so it stays readable in both light
-/// and dark themes; the draw area below paints the pane's series via
-/// `paint_usage_chart`.
+/// One pane of the usage-graph row: a centered title label above a
+/// [`gtk4::DrawingArea`].
 fn build_graph_pane(
     state: &Rc<RefCell<State>>,
     title: &'static str,
@@ -604,15 +502,9 @@ fn build_graph_pane(
     (box_v, drawing)
 }
 
-/// Which panes the CPU graph row contains, as `(title, pane)` pairs.
-///
-/// The "CPU Freq & Temp" pane is present only when at least one of its two
-/// series has a readable source (`cpu_sensors_available`): on a host where
-/// both the `cpufreq` interface and the CPU `hwmon` sensor are absent — a
-/// VM or container — the pane would plot empty fallback axes and read
-/// `"Freq - · Temp -"` for the whole session, so it is dropped and the
-/// "CPU & Memory" pane takes the full row width. Pure, so the rule is
-/// pinned by unit tests without a live `/sys`.
+/// Which panes the CPU graph row contains. The "CPU Freq & Temp" pane is dropped
+/// on a host with no readable freq/temp source, where it would plot empty axes
+/// all session. Pure, so the rule is unit-testable.
 fn cpu_graph_row_panes(cpu_sensors_available: bool) -> Vec<(&'static str, ChartPane)> {
     let mut panes = vec![("CPU & Memory", ChartPane::CpuMem)];
     if cpu_sensors_available {
@@ -621,10 +513,8 @@ fn cpu_graph_row_panes(cpu_sensors_available: bool) -> Vec<(&'static str, ChartP
     panes
 }
 
-/// The live readout for a pane's header label: the newest sample rendered as
-/// the pane's compact current-values string (`Cpu 4.5% · Mem 14.2 GB`, …).
-/// Resolved once per pane at build time, so the draw func pays no per-frame
-/// `match`.
+/// The formatter rendering a pane's header readout, resolved once per pane at
+/// build time so the draw func pays no per-frame `match`.
 fn pane_readout(pane: ChartPane) -> fn(&Sample, &ChartConfig) -> String {
     match pane {
         ChartPane::CpuMem => {
@@ -640,25 +530,19 @@ fn pane_readout(pane: ChartPane) -> fn(&Sample, &ChartConfig) -> String {
     }
 }
 
-/// The GPU tab's panes: GPU use + VRAM (two 0–100% series) and the edge
-/// temperature (auto-scaled °C).
+/// GPU tab panes.
 const GPU_PANES: [(&str, ChartPane); 2] = [
     ("GPU Use & VRAM", ChartPane::GpuUseVram),
     ("GPU Temp", ChartPane::GpuTemp),
 ];
 
-/// The Disk I/O tab's panes: per-disk read+write throughput on one shared
-/// bytes/s axis, and the busiest disk's utilization (0–100%).
+/// Disk I/O tab panes.
 const DISK_PANES: [(&str, ChartPane); 2] = [
     ("Disk Throughput", ChartPane::DiskThroughput),
     ("Disk Utilization", ChartPane::DiskUtil),
 ];
 
-/// Builds one horizontal graph tab: a pane per `(title, pane)` pair, each a
-/// centered title label above a [`gtk4::DrawingArea`], separated by GTK
-/// vertical `Separator`s. All panes read the same rolling history and are
-/// redrawn in lockstep on every refresh; the title label doubles as the
-/// pane's live readout header (see [`pane_readout`]).
+/// Build one horizontal graph tab: a pane per pair, redrawn in lockstep.
 fn build_graph_row(
     state: &Rc<RefCell<State>>,
     panes: &[(&'static str, ChartPane)],
@@ -679,23 +563,10 @@ fn build_graph_row(
     (row, areas)
 }
 
-/// Adds the GPU tab to an **already built** window the first time a GPU
-/// becomes readable.
-///
-/// The tab list is built once at window construction, so a card that was
-/// unreadable at launch (runtime-PM suspended, unbound, passed through to a
-/// VM) leaves the tab absent for the whole session. [`State::refresh_gpu`]
-/// flips `gpu_available` when a throttled re-probe succeeds; the refresh
-/// closure calls this right after, and the page lands in the live `stack` —
-/// the `StackSwitcher` picks the new tab up by itself, no restart needed.
-///
-/// `added` records whether the page exists, which makes the call idempotent:
-/// a card that keeps answering must not add a second tab every tick. The new
-/// pane's drawing areas are appended to `graphs` (the tick's redraw list) so
-/// the GPU charts repaint like the CPU/Disk ones. The visible child is left
-/// alone: the user keeps whatever tab they are looking at.
-///
-/// Returns `true` when this call added the tab.
+/// Add the GPU tab to an already-built window the first time a GPU becomes
+/// readable: a card that was suspended, unbound, or passed through to a VM at
+/// launch would otherwise leave the tab absent for the whole session. Idempotent
+/// (`added`); returns whether this call added it.
 pub fn ensure_gpu_tab(
     state: &Rc<RefCell<State>>,
     stack: &gtk4::Stack,
@@ -717,8 +588,7 @@ pub fn ensure_gpu_tab(
     true
 }
 
-/// Builds the `Settings` button and its popover (show-all toggle, refresh
-/// interval list, and reset button).
+/// Build the `Settings` button and its popover.
 fn build_settings_popover() -> SettingsWidgets {
     let settings_btn = gtk4::MenuButton::new();
     settings_btn.set_icon_name("open-menu-symbolic");
@@ -773,15 +643,9 @@ fn build_settings_popover() -> SettingsWidgets {
     }
 }
 
-/// The app's main-window registry, shared between every `activate` call.
-///
-/// SimpleTaskMgr runs as a single-instance `GApplication` (default flags),
-/// so a second launch from the terminal is not a new process: the toolkit
-/// forwards it to the running one and fires the `activate` handler again.
-/// Without a guard, that rebuild produces a second state with its own
-/// refresh timer, GPU backend reads and settings writes — and a second
-/// window. This registry remembers the one main window so a duplicate
-/// `activate` just presents it.
+/// Registry of the one main window. The app is a single-instance `GApplication`,
+/// so a second launch re-fires `activate`; without this guard that would build a
+/// second state, timer, and window.
 #[derive(Clone)]
 pub struct WindowRef {
     window: Rc<RefCell<Option<gtk4::ApplicationWindow>>>,
@@ -794,20 +658,15 @@ impl Default for WindowRef {
 }
 
 impl WindowRef {
-    /// An empty handle; the window is registered on the first
-    /// [`activate`](Self::activate).
+    /// Empty handle; the window is registered by [`activate`](Self::activate).
     pub fn new() -> Self {
         Self {
             window: Rc::new(RefCell::new(None)),
         }
     }
 
-    /// The `activate` handler: on the first launch it creates the state and
-    /// main window and shows it; on a duplicate launch it presents the
-    /// existing window instead of building a second state.
-    ///
-    /// Returns `true` when a state + window were created, `false` when an
-    /// existing window was presented.
+    /// First launch: create state + window and show them; a duplicate launch
+    /// presents the existing one. Returns whether a new window was created.
     pub fn activate(&self, app: &gtk4::Application) -> bool {
         if let Some(window) = self.window.borrow().clone() {
             log::info!("Second launch: presenting the existing window");
@@ -827,22 +686,16 @@ impl WindowRef {
     }
 }
 
-/// Builds the main window and wires the refresh timer around `state`.
-/// Call from the `activate` handler (main loop thread only). The `state`
-/// parameter is the app's single source of truth (created in `main`) so
-/// tests can inspect it — e.g. assert the one-refresh-per-tick cadence via
-/// [`State::refresh_count`]. Also returns the settings-popover widgets
-/// ([`SettingsWidgets`]) so tests can drive them.
+/// Build the main window and wire the refresh timer around `state` (the app's
+/// single source of truth, created in `main`); also returns the settings widgets.
 pub fn build_window(
     app: &gtk4::Application,
     state: &Rc<RefCell<State>>,
 ) -> (gtk4::ApplicationWindow, SettingsWidgets) {
     let window = gtk4::ApplicationWindow::new(app);
     window.set_title(Some("Simple Task Manager"));
-    // Publish the icon by *name*: X11 taskbars and Wayland docks resolve it
-    // against the icon theme (a per-window pixel icon is not portable across
-    // the Wayland protocol), so the image must be installed in the theme
-    // under this name — see `tools/local_install_dock_icon.sh`.
+    // Publish the icon by *name*: a per-window pixel icon is not portable over
+    // Wayland, so the image must exist in the icon theme under this name.
     window.set_icon_name(Some(WINDOW_ICON_NAME));
     window.set_default_size(940, 600);
     window.add_css_class("app-root");
@@ -1093,19 +946,11 @@ pub fn build_window(
     (window, settings)
 }
 
-/// Syncs the settings-popover widgets to the state's current settings
-/// (check state, selected refresh interval).
-///
-/// Returns `true` when the "show all" check had to be flipped: then the
-/// flip fired the check's `toggled` handler, which applied the change and
-/// already rebuilt the view — the caller must **not** rebuild again (a
-/// second pass would be stale: it would run against the list the first
-/// pass already rebuilt).
-///
-/// The shared `state` borrow is dropped before flipping the check, because
-/// the `toggled` handler takes `state.borrow_mut()` and GTK emits `toggled`
-/// synchronously from `set_active` — a borrow held across the flip would
-/// panic inside the signal.
+/// Sync the settings-popover widgets to the state's settings. Returns `true` when
+/// the "show all" check had to be flipped: that flip fires its `toggled` handler,
+/// which already applied the change and rebuilt the view, so the caller must not
+/// rebuild again. The `state` borrow is dropped before the flip because GTK emits
+/// `toggled` synchronously and the handler takes `borrow_mut()`.
 fn sync_settings_widgets(
     state: &Rc<RefCell<State>>,
     check: &gtk4::CheckButton,
