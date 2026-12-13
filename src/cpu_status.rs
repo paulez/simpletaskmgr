@@ -9,6 +9,8 @@ use std::sync::Once;
 
 use log::{debug, warn};
 
+use crate::sysfs::{list_subdirs, read_f64_file};
+
 /// The `cpufreq` directory of core 0, the representative "current CPU
 /// frequency" source (matches what most system monitors show).
 const CPU0_CPUFREQ: &str = "/sys/devices/system/cpu/cpu0/cpufreq";
@@ -134,33 +136,6 @@ fn is_temp_n(name: &str, suffix: &str) -> bool {
         .is_some_and(|idx| !idx.is_empty() && idx.bytes().all(|b| b.is_ascii_digit()))
 }
 
-/// Reads a signed decimal file into an `f64`, e.g. `temp1_input` (millidegrees).
-pub fn read_f64_file(path: &Path) -> Option<f64> {
-    std::fs::read_to_string(path)
-        .ok()?
-        .trim()
-        .parse::<f64>()
-        .ok()
-}
-
-/// The sensor directories under `base` (an `hwmon` root), in enumeration
-/// order.
-///
-/// Uses `is_dir()` — which follows the link — rather than
-/// `symlink_metadata().is_dir()`. Real `hwmon` entries are symlinks to the
-/// device, and `symlink_metadata().is_dir()` is `false` for a symlink, so it
-/// dropped every sensor and CPU discovery always returned `None`.
-fn list_hwmon_dirs(base: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(base) else {
-        return Vec::new();
-    };
-    entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.is_dir())
-        .collect()
-}
-
 /// A sensor's `name` file (trimmed), or `None` when it is missing/unreadable.
 fn read_name(dir: &Path) -> Option<String> {
     std::fs::read_to_string(dir.join("name"))
@@ -175,7 +150,7 @@ fn read_name(dir: &Path) -> Option<String> {
 /// A sensor whose `name` can't be read is skipped, not fatal: one unreadable
 /// sensor must not abort the scan and hide a CPU sensor that comes later.
 fn pick_cpu_hwmon(base: &Path) -> Option<PathBuf> {
-    for dir in list_hwmon_dirs(base) {
+    for dir in list_subdirs(base, "hwmon") {
         if let Some(name) = read_name(&dir) {
             if is_cpu_sensor(&name) {
                 return Some(dir);
@@ -246,7 +221,7 @@ fn sensor_label_is_cpu(dir: &Path) -> bool {
 /// skipped so the fallback never reports a disk or GPU temperature as the
 /// CPU's.
 fn pick_cpu_hwmon_by_label(base: &Path) -> Option<PathBuf> {
-    for dir in list_hwmon_dirs(base) {
+    for dir in list_subdirs(base, "hwmon") {
         if let Some(name) = read_name(&dir) {
             if is_non_cpu_sensor(&name) {
                 continue;
@@ -289,7 +264,7 @@ pub fn read_cpu_temp_c() -> Option<f64> {
         }
     }
 
-    let scanned: Vec<String> = list_hwmon_dirs(base)
+    let scanned: Vec<String> = list_subdirs(base, "hwmon")
         .iter()
         .map(|d| format!("{} ({})", d.display(), read_name(d).unwrap_or_default()))
         .collect();

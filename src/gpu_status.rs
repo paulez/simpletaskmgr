@@ -11,6 +11,8 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::sysfs::{list_subdirs, read_f64_file};
+
 /// A single GPU card's status reading. `use_pct` and `vram_pct` are 0–100
 /// percentages; `temp_c` is the edge-sensor temperature in °C.
 ///
@@ -77,9 +79,9 @@ fn read_sysfs_drm(drm_root: &Path) -> Option<GpuSample> {
 /// a real `0%` reading, so a card missing any one of the values yields
 /// `None` rather than a partial sample.
 fn read_sysfs_card(device: &Path) -> Option<GpuSample> {
-    let use_pct = read_sysfs_value(device, "gpu_busy_percent")?;
-    let vram_used = read_sysfs_value(device, "mem_info_vram_used")?;
-    let vram_total = read_sysfs_value(device, "mem_info_vram_total")?;
+    let use_pct = read_f64_file(&device.join("gpu_busy_percent"))?;
+    let vram_used = read_f64_file(&device.join("mem_info_vram_used"))?;
+    let vram_total = read_f64_file(&device.join("mem_info_vram_total"))?;
     if vram_total <= 0.0 {
         // A zero/absent total would make the ratio meaningless (or a div-by-0).
         return None;
@@ -92,15 +94,6 @@ fn read_sysfs_card(device: &Path) -> Option<GpuSample> {
     })
 }
 
-/// Reads one decimal value file from a directory (a typical sysfs attribute).
-fn read_sysfs_value(dir: &Path, file: &str) -> Option<f64> {
-    std::fs::read_to_string(dir.join(file))
-        .ok()?
-        .trim()
-        .parse()
-        .ok()
-}
-
 /// The `amdgpu` edge sensor is exposed via a hwmon attribute under the
 /// device directory: `device/hwmon/hwmonN/` on recent kernels and
 /// `device/hwmonN/` on older ones. Tries each hwmon directory in order and
@@ -108,27 +101,11 @@ fn read_sysfs_value(dir: &Path, file: &str) -> Option<f64> {
 fn read_card_temp(device: &Path) -> Option<f64> {
     let nested = device.join("hwmon");
     let roots = if nested.is_dir() {
-        hwmon_subdirs(&nested)
+        list_subdirs(&nested, "hwmon")
     } else {
-        hwmon_subdirs(device)
+        list_subdirs(device, "hwmon")
     };
     roots.into_iter().find_map(|dir| read_temp_input(&dir))
-}
-
-/// The direct subdirectories of `dir` whose names start with `hwmon`.
-fn hwmon_subdirs(dir: &Path) -> Vec<PathBuf> {
-    let Ok(rd) = std::fs::read_dir(dir) else {
-        return Vec::new();
-    };
-    rd.filter_map(Result::ok)
-        .filter(|e| e.path().is_dir())
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|s| s.starts_with("hwmon"))
-        })
-        .map(|e| e.path())
-        .collect()
 }
 
 /// Reads the first usable temperature from a hwmon directory: prefers
@@ -137,7 +114,7 @@ fn hwmon_subdirs(dir: &Path) -> Vec<PathBuf> {
 /// result is degrees Celsius.
 fn read_temp_input(hwmon: &Path) -> Option<f64> {
     let to_c = |milli: f64| milli / 1000.0;
-    if let Some(milli) = read_sysfs_value(hwmon, "temp1_input") {
+    if let Some(milli) = read_f64_file(&hwmon.join("temp1_input")) {
         return Some(to_c(milli));
     }
     let Ok(rd) = std::fs::read_dir(hwmon) else {
@@ -151,7 +128,7 @@ fn read_temp_input(hwmon: &Path) -> Option<f64> {
         if !(name.starts_with("temp") && name.ends_with("_input")) {
             return None;
         }
-        read_sysfs_value(hwmon, &name).map(to_c)
+        read_f64_file(&hwmon.join(name.as_ref())).map(to_c)
     })
 }
 

@@ -22,6 +22,7 @@ pub mod process_list;
 pub mod process_view;
 pub mod settings;
 pub mod signal;
+pub mod sysfs;
 pub mod ui;
 pub mod usage_graph;
 
