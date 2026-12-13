@@ -188,10 +188,11 @@ impl State {
         let settings = UserSettings::load(&path);
         let mut process_list = ProcessList::init();
         process_list.set_show_all(settings.show_all);
-        let gpu_available = crate::gpu_status::gpu_available();
-        let gpu = gpu_available
-            .then(crate::gpu_status::read_gpu_card)
-            .flatten();
+        // One probe, one observation: `gpu_available` describes exactly the
+        // same read as `gpu`, so the two can never disagree and a
+        // subprocess-backed backend (rocm-smi) is spawned at most once here.
+        let gpu = crate::gpu_status::read_gpu_card();
+        let gpu_available = gpu.is_some();
         let cpu_sensors_available = crate::cpu_status::cpu_sensors_available();
         let mut metrics = SystemMetrics::new();
         // Initial sample: establish the /proc/stat baseline the same way the
