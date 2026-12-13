@@ -14,7 +14,7 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-use common::run_gtk;
+use common::{item, itemp, run_gtk, with_disk_rates};
 use gtk4::prelude::*;
 use simpletaskmgr::process::{ProcessItem, TaskMgrProcess};
 use simpletaskmgr::process_view::{ProcessView, ViewRow};
@@ -22,26 +22,6 @@ use simpletaskmgr::signal::Signal;
 use simpletaskmgr::SortColumn;
 
 mod common;
-
-/// A `ProcessItem` whose CPU percent renders at the tracker's scale
-/// (`cpu_ticks / 100.0`), e.g. 10 ticks -> "0.1%", 11 ticks -> "0.1%"
-/// (same displayed text).
-fn item(pid: i32, cpu_ticks: u64) -> ProcessItem {
-    itemp(pid, cpu_ticks as f64 / 100.0, cpu_ticks)
-}
-
-/// A `ProcessItem` with an explicit CPU percent and ticks.
-fn itemp(pid: i32, cpu_percent: f64, cpu_ticks: u64) -> ProcessItem {
-    let mut p = TaskMgrProcess::new(
-        "procname".to_string(),
-        pid,
-        1000,
-        "paul".to_string(),
-        cpu_percent,
-    );
-    p.cpu_ticks = cpu_ticks;
-    ProcessItem::new(&p)
-}
 
 #[test]
 fn test_row_roundtrip_and_identity() {
@@ -68,7 +48,7 @@ fn test_row_properties_mirror_data() {
         let rd: String = r.property("disk-read");
         let wr: String = r.property("disk-write");
         assert_eq!(pid, "123");
-        assert_eq!(name, "procname");
+        assert_eq!(name, "proc-123");
         assert_eq!(user, "paul");
         assert_eq!(cpu, "10.0%");
         assert_eq!(mem, "", "unknown MEM% shows blank");
@@ -127,17 +107,6 @@ fn test_row_notify_only_changed() {
     });
 }
 
-/// A `ProcessItem` with a disk read rate (the fixture's default is `None`).
-fn with_disk_read(mut it: ProcessItem, speed: f64) -> ProcessItem {
-    it.value.disk_read_speed = Some(speed);
-    it
-}
-/// A `ProcessItem` with a disk write rate (the fixture's default is `None`).
-fn with_disk_write(mut it: ProcessItem, speed: f64) -> ProcessItem {
-    it.value.disk_write_speed = Some(speed);
-    it
-}
-
 /// Blank (missing) disk rates stay at the *bottom* of the list in **both**
 /// sort directions (spec S3) — the header click negates the comparator, so
 /// the comparator itself must un-negate the missing-value ranking.
@@ -146,10 +115,10 @@ fn test_blank_disk_rows_last_both_directions() {
     run_gtk(|| {
         let pv = ProcessView::new();
         let blank = item(1, 0);
-        let read10 = with_disk_read(item(2, 0), 10_000.0);
-        let read20 = with_disk_read(item(3, 0), 20_000.0);
-        let w1 = with_disk_write(item(2, 0), 5_000.0);
-        let w2 = with_disk_write(item(3, 0), 9_000.0);
+        let read10 = with_disk_rates(item(2, 0), Some(10_000.0), None);
+        let read20 = with_disk_rates(item(3, 0), Some(20_000.0), None);
+        let w1 = with_disk_rates(item(2, 0), None, Some(5_000.0));
+        let w2 = with_disk_rates(item(3, 0), None, Some(9_000.0));
         pv.update(&[blank.clone(), read10.clone(), read20.clone()]);
 
         pv.sort_like_click(SortColumn::DiskRead, gtk4::SortType::Ascending);

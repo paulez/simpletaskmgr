@@ -19,24 +19,12 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
-use common::{collect, run_gtk};
+use common::{collect, find_downcast, item, run_gtk};
 use gtk4::prelude::*;
-use simpletaskmgr::process::{ProcessItem, TaskMgrProcess};
 use simpletaskmgr::process_view::ViewRow;
 use simpletaskmgr::ui::{build_window, State};
 
 mod common;
-
-/// A minimal process row for seeding the list.
-fn item(pid: i32) -> ProcessItem {
-    let p = TaskMgrProcess::new(format!("proc-{pid}"), pid, 1000, "paul".to_string(), 0.5);
-    ProcessItem::new(&p)
-}
-
-/// First descendant (depth-first) downcast to `W`, if any.
-fn find_downcast<W: IsA<gtk4::Widget>>(w: &gtk4::Widget) -> Option<W> {
-    collect::<W>(w).into_iter().next()
-}
 
 #[test]
 fn test_escape_key_deselects_in_live_window() {
@@ -114,7 +102,7 @@ fn test_escape_key_deselects_in_live_window() {
                 if n == 0 {
                     // Seed the list store directly and select a row.
                     for pid in [1101, 2202, 3303] {
-                        store2.append(&ViewRow::from_item(&item(pid)));
+                        store2.append(&ViewRow::from_item(&item(pid, 0)));
                     }
                     let count = store2.n_items();
                     if count > 0 {

@@ -17,26 +17,11 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use common::{collect, run_gtk};
+use common::{collect, item, run_gtk, temp_settings};
 use gtk4::prelude::*;
-use simpletaskmgr::process::{ProcessItem, TaskMgrProcess};
 use simpletaskmgr::ui::{build_window, ensure_gpu_tab, State};
 
 mod common;
-
-/// A minimal process row for seeding a fixture state.
-fn item(pid: i32) -> ProcessItem {
-    let p = TaskMgrProcess::new(format!("proc-{pid}"), pid, 1000, "paul".to_string(), 0.5);
-    ProcessItem::new(&p)
-}
-
-/// A throwaway settings path, so a test never touches `~/.config`.
-fn temp_settings(tag: &str) -> std::path::PathBuf {
-    let path =
-        std::env::temp_dir().join(format!("stgm_gpu_tab_{}_{}.toml", std::process::id(), tag));
-    let _ = std::fs::remove_file(&path);
-    path
-}
 
 /// The tab titles currently in `stack`, in insertion order.
 fn page_titles(stack: &gtk4::Stack) -> Vec<String> {
@@ -59,7 +44,7 @@ fn test_ensure_gpu_tab_inserts_once_when_a_gpu_appears() {
         let path = temp_settings("insert_once");
         let state = Rc::new(RefCell::new(State::with_processes(
             path.clone(),
-            vec![item(10)],
+            vec![item(10, 0)],
         )));
         assert!(
             !state.borrow().gpu_available,
@@ -127,7 +112,7 @@ fn test_gpu_tab_appears_in_a_live_window_on_a_later_tick() {
         let path = temp_settings("live_window");
         let state = Rc::new(RefCell::new(State::with_processes(
             path.clone(),
-            vec![item(10), item(20)],
+            vec![item(10, 0), item(20, 0)],
         )));
         let (window, _settings) = build_window(&app, &state);
 
