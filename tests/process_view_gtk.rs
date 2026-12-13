@@ -11,71 +11,17 @@
 //! This is its own test binary, so its GTK state is isolated from the lib's
 //! unit tests. Run with the usual `cargo test`.
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use std::sync::{mpsc, mpsc::Sender, Mutex};
-use std::thread;
 
+use common::run_gtk;
 use gtk4::prelude::*;
 use simpletaskmgr::process::{ProcessItem, TaskMgrProcess};
 use simpletaskmgr::process_view::{ProcessView, ViewRow};
 use simpletaskmgr::signal::Signal;
 use simpletaskmgr::SortColumn;
 
-/// A job for the GTK worker: runs and yields the result or the panic payload.
-#[allow(clippy::type_complexity)]
-type Job = (
-    Box<dyn FnOnce() -> Result<Box<dyn Any + Send>, Box<dyn Any + Send>> + Send>,
-    Sender<Result<Box<dyn Any + Send>, Box<dyn Any + Send>>>,
-);
-
-static WORKER: Mutex<Option<Sender<Job>>> = Mutex::new(None);
-
-/// Run `f` on the process's dedicated GTK worker thread (initialized once, on
-/// first call) and return its result. A panic inside `f` is re-thrown at the
-/// call site.
-fn run_gtk<R>(f: impl FnOnce() -> R + std::marker::Send + 'static) -> R
-where
-    R: std::marker::Send + 'static,
-{
-    let worker_tx = {
-        let mut guard = WORKER.lock().unwrap();
-        match guard.as_ref() {
-            Some(tx) => tx.clone(),
-            None => {
-                let (tx, rx) = mpsc::channel::<Job>();
-                thread::Builder::new()
-                    .name("process-view-gtk".into())
-                    .spawn(move || {
-                        gtk4::init().expect("GTK available in the test env");
-                        for (work, reply) in rx {
-                            let _ = reply.send(work());
-                        }
-                    })
-                    .expect("spawning the GTK worker thread");
-                let _ = guard.insert(tx.clone());
-                tx
-            }
-        }
-    };
-    let (reply_tx, reply_rx) = mpsc::channel();
-    worker_tx
-        .send((
-            Box::new(move || {
-                std::panic::catch_unwind(std::panic::AssertUnwindSafe(f))
-                    .map(|r| Box::new(r) as Box<dyn Any + Send>)
-                    .map_err(|payload| payload as Box<dyn Any + Send>)
-            }),
-            reply_tx,
-        ))
-        .expect("the GTK worker is alive");
-    match reply_rx.recv() {
-        Ok(Ok(r)) => *r.downcast::<R>().expect("the result type matches"),
-        Ok(Err(payload)) => std::panic::resume_unwind(payload),
-        Err(_) => panic!("the GTK worker died"),
-    }
-}
+mod common;
 
 /// A `ProcessItem` whose CPU percent renders at the tracker's scale
 /// (`cpu_ticks / 100.0`), e.g. 10 ticks -> "0.1%", 11 ticks -> "0.1%"

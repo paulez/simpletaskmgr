@@ -13,17 +13,19 @@
 //! DISPLAY=:99 cargo test --test escape_e2e -- --nocapture
 //! ```
 
-use std::any::Any;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::mpsc;
 use std::thread;
 use std::time::Duration;
 
+use common::{collect, run_gtk};
 use gtk4::prelude::*;
 use simpletaskmgr::process::{ProcessItem, TaskMgrProcess};
 use simpletaskmgr::process_view::ViewRow;
 use simpletaskmgr::ui::{build_window, State};
+
+mod common;
 
 /// A minimal process row for seeding the list.
 fn item(pid: i32) -> ProcessItem {
@@ -31,71 +33,9 @@ fn item(pid: i32) -> ProcessItem {
     ProcessItem::new(&p)
 }
 
-/// Depth-first collection of all descendants (incl. self) downcast to `W`.
-///
-/// gtk4-rs 0.11.x exposes widget children through `observe_children()` (a
-/// `gio::ListModel` of `Widget` objects), not a `children()` iterator.
-fn collect<W: IsA<gtk4::Widget>>(w: &gtk4::Widget) -> Vec<W> {
-    let mut out = Vec::new();
-    if let Some(t) = w.downcast_ref::<W>() {
-        out.push(t.clone());
-    }
-    let children = w.observe_children();
-    for i in 0..children.n_items() {
-        if let Some(child) = children.item(i) {
-            if let Ok(ow) = child.downcast::<gtk4::Widget>() {
-                out.extend(collect::<W>(&ow));
-            }
-        }
-    }
-    out
-}
-
 /// First descendant (depth-first) downcast to `W`, if any.
 fn find_downcast<W: IsA<gtk4::Widget>>(w: &gtk4::Widget) -> Option<W> {
     collect::<W>(w).into_iter().next()
-}
-
-type Job = (
-    Box<dyn FnOnce() -> Box<dyn Any + Send> + Send>,
-    mpsc::Sender<Box<dyn Any + Send>>,
-);
-
-static WORKER: std::sync::Mutex<Option<mpsc::Sender<Job>>> = std::sync::Mutex::new(None);
-
-/// Run `f` on the process's single GTK worker thread.
-fn run_gtk<R>(f: impl FnOnce() -> R + Send + 'static) -> R
-where
-    R: Send + 'static,
-{
-    let tx = {
-        let mut guard = WORKER.lock().unwrap();
-        match guard.as_ref() {
-            Some(tx) => tx.clone(),
-            None => {
-                let (tx, rx) = mpsc::channel::<Job>();
-                thread::Builder::new()
-                    .name("escape-e2e-gtk".into())
-                    .spawn(move || {
-                        gtk4::init().expect("GTK available in the test env");
-                        for (work, reply) in rx {
-                            reply.send(work()).expect("recv side alive");
-                        }
-                    })
-                    .expect("spawning the GTK worker thread");
-                let _ = guard.insert(tx.clone());
-                tx
-            }
-        }
-    };
-    let (reply_tx, reply_rx) = mpsc::channel::<Box<dyn Any + Send>>();
-    tx.send((Box::new(move || Box::new(f())), reply_tx))
-        .expect("GTK worker alive");
-    *reply_rx
-        .recv()
-        .expect("GTK worker replies")
-        .downcast::<R>()
-        .expect("job returns R")
 }
 
 #[test]
