@@ -809,7 +809,7 @@ fn axis_range_ticks(min: f64, max: f64, format: fn(f64) -> String) -> Vec<(f64, 
 }
 
 /// Whether an axis column sits on the left or right edge of the plot.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AxisSide {
     Left,
     Right,
@@ -916,121 +916,285 @@ fn paint_legend(
     }
 }
 
-/// Paints one disk pane (throughput or utilization) into `ctx`, spanning
-/// `(w, h)`, with a **legend of colour + device name below the plot**.
+/// One series painted inside a pane: its per-sample values, the `(min, max)`
+/// band mapped to the plot's bottom/top, its colour, the unit-tick formatter,
+/// and which gutter carries its axis ticks.
+struct PaneSeries {
+    /// Per-sample values (oldest first); `None` for a sample without a reading.
+    values: Vec<Option<f64>>,
+    /// `(min, max)` band that maps to the plot's bottom and top.
+    domain: (f64, f64),
+    /// Colour (0–255); the series' line, tick, and legend swatch use this.
+    color: (u8, u8, u8),
+    /// Unit-tick formatter (percent, GB, MHz, °C, …).
+    tick: fn(f64) -> String,
+    /// Which gutter the series' axis ticks sit in.
+    side: AxisSide,
+}
+
+/// A fully data-driven description of one pane: the series to paint, in
+/// back-to-front z-order, plus the legend band below the plot. [`pane_model`]
+/// builds it from the samples; [`paint_model`] renders it. Everything
+/// pane-specific — which [`Sample`] fields feed which axis, on what band, in
+/// which gutter — is data here, so the painter itself has no per-pane branches.
+struct PaneModel {
+    /// Series in paint order: the first entry is the back-most (drawn first).
+    series: Vec<PaneSeries>,
+    /// Legend band items — (label, swatch colour) — drawn left-to-right.
+    /// Empty for the blank disk pane (no disk in any sample).
+    legend: Vec<(String, (u8, u8, u8))>,
+}
+
+/// Builds the [`PaneModel`] for `pane` from the rolling `samples` history.
 ///
-/// Layout, top to bottom:
-/// * the plot, reserving `TOP_PAD` above (for the top tick label) and a
-///   **left gutter** for the byte/percent tick labels — there is no right
-///   gutter: every disk series shares this single left axis (`"same y axis"`);
-/// * a `LEGEND_PAD` band at the bottom holding, per disk, a small filled
-///   colour swatch followed by the device name in the theme's foreground
-///   colour (`text_rgba`) — the swatch carries the colour, the name stays
-///   readable in whatever theme is active (see [`paint_legend`]).
+/// Pure — no cairo, no widgets — so each pane's series extraction (which
+/// fields feed which axis, and their bands) is unit-testable without a
+/// drawing context:
 ///
-/// One series per disk, drawn back-to-front in `names` order using
-/// [`palette_color`] of the disk's ordinal, so the legend and the series
-/// agree by construction.
-///
-/// An empty `names` slice (no disk in any sample) paints a blank pane.
-#[allow(clippy::too_many_arguments)]
-fn paint_disk_pane(
+/// * [`ChartPane::CpuMem`] — CPU% on the left 0–100% axis, RAM on the right
+///   MB axis (top = installed RAM, like `freq_max_mhz` for Freq/Temp), so a
+///   10 GB / 16 GB trace reads near the top rather than 63% of the way down.
+/// * [`ChartPane::FreqTemp`] — frequency (left) and temperature (right), each
+///   on its own **auto-scaled** band zoomed to the measured range, with a
+///   fallback band (`scaling_max_freq` ceiling / 0–100 °C) when a sensor is
+///   absent (all samples `None`).
+/// * [`ChartPane::GpuUseVram`] — two 0–100% series (GPU use left, VRAM
+///   right): the literal GPU numbers the user is looking at.
+/// * [`ChartPane::GpuTemp`] — a single auto-scaled °C series on the left.
+/// * [`ChartPane::DiskThroughput`] / [`ChartPane::DiskUtil`] — **one series
+///   per physical disk**, all sharing a single axis (bytes/s or %), with a
+///   colour+name legend below the plot. The i-th disk (stable `/proc/diskstats`
+///   order) has [`palette_color`] of its ordinal, so series and legend agree.
+///   No disk in any sample yields an empty model (a blank pane).
+fn pane_model(pane: ChartPane, samples: &[Sample], cfg: &ChartConfig) -> PaneModel {
+    match pane {
+        // Back-to-front: MEM (right MB axis) under CPU (left % axis).
+        ChartPane::CpuMem => PaneModel {
+            series: vec![
+                PaneSeries {
+                    values: samples
+                        .iter()
+                        .map(|s| Some(s.mem / 100.0 * cfg.mem_max_mb))
+                        .collect(),
+                    domain: (0.0, cfg.mem_max_mb),
+                    color: palette_color(SERIES_MEM),
+                    tick: axis_tick_mb,
+                    side: AxisSide::Right,
+                },
+                PaneSeries {
+                    values: samples.iter().map(|s| Some(s.cpu)).collect(),
+                    domain: (0.0, 100.0),
+                    color: palette_color(SERIES_CPU),
+                    tick: axis_tick_percent,
+                    side: AxisSide::Left,
+                },
+            ],
+            legend: legend_items_for_pane(pane),
+        },
+        // Back-to-front: FREQ (left) under TEMP (right); both auto-scaled to
+        // the measured band.
+        ChartPane::FreqTemp => {
+            let freq: Vec<Option<f64>> = samples.iter().map(|s| s.freq).collect();
+            let temp: Vec<Option<f64>> = samples.iter().map(|s| s.temp).collect();
+            let freq_dom = auto_domain(
+                &freq,
+                (0.0, cfg.freq_max_mhz),
+                FREQ_MIN_SPAN,
+                AUTO_DOMAIN_PAD,
+            );
+            let temp_dom = auto_domain(&temp, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
+            PaneModel {
+                series: vec![
+                    PaneSeries {
+                        values: freq,
+                        domain: freq_dom,
+                        color: palette_color(SERIES_FREQ),
+                        tick: axis_tick_mhz,
+                        side: AxisSide::Left,
+                    },
+                    PaneSeries {
+                        values: temp,
+                        domain: temp_dom,
+                        color: palette_color(SERIES_TEMP),
+                        tick: axis_tick_celsius,
+                        side: AxisSide::Right,
+                    },
+                ],
+                legend: legend_items_for_pane(pane),
+            }
+        }
+        // Back-to-front: VRAM (right) under USE (left); both 0–100%.
+        ChartPane::GpuUseVram => {
+            let use_vals: Vec<Option<f64>> = samples.iter().map(|s| s.gpu_use).collect();
+            let vram_vals: Vec<Option<f64>> = samples.iter().map(|s| s.gpu_vram).collect();
+            PaneModel {
+                series: vec![
+                    PaneSeries {
+                        values: vram_vals,
+                        domain: (0.0, 100.0),
+                        color: palette_color(SERIES_MEM),
+                        tick: axis_tick_percent,
+                        side: AxisSide::Right,
+                    },
+                    PaneSeries {
+                        values: use_vals,
+                        domain: (0.0, 100.0),
+                        color: palette_color(SERIES_CPU),
+                        tick: axis_tick_percent,
+                        side: AxisSide::Left,
+                    },
+                ],
+                legend: legend_items_for_pane(pane),
+            }
+        }
+        // Single auto-scaled °C series on the left axis.
+        ChartPane::GpuTemp => {
+            let temp: Vec<Option<f64>> = samples.iter().map(|s| s.gpu_temp).collect();
+            let domain = auto_domain(&temp, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
+            PaneModel {
+                series: vec![PaneSeries {
+                    values: temp,
+                    domain,
+                    color: palette_color(SERIES_TEMP),
+                    tick: axis_tick_celsius,
+                    side: AxisSide::Left,
+                }],
+                legend: legend_items_for_pane(pane),
+            }
+        }
+        // One series per disk on a single shared axis; the ordinal is the
+        // single source of each disk's colour (legend and line agree).
+        ChartPane::DiskThroughput | ChartPane::DiskUtil => {
+            let throughput = matches!(pane, ChartPane::DiskThroughput);
+            let names = disk_names(samples);
+            if names.is_empty() {
+                // No disk in any sample → blank pane (no gridlines either).
+                return PaneModel {
+                    series: Vec::new(),
+                    legend: Vec::new(),
+                };
+            }
+            const MIN_SPAN_BYTES: f64 = 1_000_000.0;
+            let series: Vec<Vec<Option<f64>>> = names
+                .iter()
+                .map(|n| {
+                    if throughput {
+                        per_disk_throughput(samples, n)
+                    } else {
+                        per_disk_util(samples, n)
+                    }
+                })
+                .collect();
+            let domain = if throughput {
+                shared_floor_domain(&series, MIN_SPAN_BYTES)
+            } else {
+                (0.0, 100.0)
+            };
+            let tick: fn(f64) -> String = if throughput {
+                axis_tick_bytes
+            } else {
+                axis_tick_percent
+            };
+            PaneModel {
+                series: series
+                    .into_iter()
+                    .enumerate()
+                    .map(|(i, values)| PaneSeries {
+                        values,
+                        domain,
+                        color: palette_color(i),
+                        tick,
+                        side: AxisSide::Left,
+                    })
+                    .collect(),
+                legend: names
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (n.clone(), palette_color(i)))
+                    .collect(),
+            }
+        }
+    }
+}
+
+/// The three tick labels (top, midpoint, bottom) of one series' axis band,
+/// used to size its gutter.
+fn tick_labels(s: &PaneSeries) -> [String; 3] {
+    let tick: fn(f64) -> String = s.tick;
+    let (min, max) = s.domain;
+    [tick(max), tick((min + max) / 2.0), tick(min)]
+}
+
+/// Paints one pane from its [`PaneModel`]: gutters sized from the axis tick
+/// labels, gridlines, the series back-to-front, one axis per side (drawn by
+/// the first series on that side, tinted toward its colour), and the legend
+/// band below the plot. A model with no series paints nothing (the blank disk
+/// pane). The pane title is drawn by the GTK layer as a centered `Label`
+/// *above* this widget — cairo does not paint it here.
+fn paint_model(
     ctx: &Context,
     w: f64,
     h: f64,
+    model: &PaneModel,
     cfg: &ChartConfig,
-    names: &[String],
-    series: &[Vec<Option<f64>>],
-    domain: (f64, f64),
-    tick: fn(f64) -> String,
     text_rgba: Rgba,
 ) {
-    if w <= 0.0 || h <= 0.0 {
+    if w <= 0.0 || h <= 0.0 || model.series.is_empty() {
         return;
     }
-    // Left gutter for the (single) shared axis, sized from the widest of the
-    // three tick labels. Right gutter is zero: there is no second axis.
-    let left_labels = [
-        tick(domain.1),
-        tick((domain.0 + domain.1) / 2.0),
-        tick(domain.0),
-    ];
-    let left_gutter = measure_gutter(ctx, &left_labels);
-    // The plot keeps the top padding band and the bottom legend band. A widget
-    // too small to host both clamps to a zero-height plot (draws nothing).
-    let plot = Plot {
-        ox: left_gutter.max(0.0),
-        oy: TOP_PAD.max(0.0),
-        w: (w - left_gutter).max(0.0),
-        h: (h - TOP_PAD - LEGEND_PAD).max(0.0),
+    // Gutters sized from the widest tick label of each side's axis; a side no
+    // series occupies contributes zero width.
+    let gutter_of = |side: AxisSide| {
+        model
+            .series
+            .iter()
+            .find(|s| s.side == side)
+            .map_or(0.0, |s| measure_gutter(ctx, &tick_labels(s)))
     };
+    let mut plot = plot_rect(w, h, gutter_of(AxisSide::Left), gutter_of(AxisSide::Right));
+    // Reserve the bottom `LEGEND_PAD` band for the swatch+label legend (see
+    // [`paint_legend`]). A widget too small to host both clamps to a
+    // zero-height plot (draws nothing).
+    plot.h = (plot.h - LEGEND_PAD).max(0.0);
     debug_assert!(plot.non_negative());
     draw_gridlines(ctx, &plot);
-    // One series per disk, back-to-front in legend order, all on the shared
-    // domain. The ordinal i (legend order) is the single source of the colour,
-    // so the drawn line and the legend swatch agree by construction.
-    for (i, s) in series.iter().enumerate() {
+    // Series in paint order: the back-most first, the front over it.
+    for s in &model.series {
         draw_series(
             ctx,
             &plot,
-            s,
+            &s.values,
             cfg.fill,
             cfg.capacity,
-            domain,
-            palette_color(i),
+            s.domain,
+            s.color,
         );
     }
-    // Shared left axis (ticks + faint edge guide), tinted toward the first
-    // (busiest) series' colour so the axis reads as "the" axis, not a
-    // neutral decoration.
-    draw_axis_ticks(ctx, &plot, domain, palette_color(0), tick, AxisSide::Left);
-    // Legend band below the plot: swatch+name per disk, drawn by the shared
-    // painter.
-    if names.is_empty() || plot.w <= 0.0 {
-        return;
+    // One axis per side, drawn by the first series on that side.
+    for side in [AxisSide::Left, AxisSide::Right] {
+        if let Some(s) = model.series.iter().find(|s| s.side == side) {
+            draw_axis_ticks(ctx, &plot, s.domain, s.color, s.tick, side);
+        }
     }
-    let items: Vec<(String, (u8, u8, u8))> = names
-        .iter()
-        .enumerate()
-        .map(|(i, n)| (n.clone(), palette_color(i)))
-        .collect();
+    // Legend band below the plot: the single pure source ([`pane_model`]'s
+    // `legend`) of what the tests observe and the user sees.
     paint_legend(
         ctx,
         w,
         plot.oy + plot.h,
-        h - TOP_PAD - plot.h,
-        &items,
+        h - plot.oy - plot.h,
+        &model.legend,
         text_rgba,
     );
 }
 
 /// Paints one pane of the split rolling-window usage chart into `ctx`,
-/// spanning `(w, h)`. The plot keeps a `TOP_PAD` band above for the topmost
-/// tick label (so it is never clipped by the widget edge) and a left/right
-/// gutter for tick labels, sized at draw time from `ctx.text_extents` so even
-/// the widest label (e.g. `"100 °C"`) never clips.
-///
-/// The pane title (e.g. `"CPU & Memory"`) is drawn by the GTK layer as a
-/// standard centered `Label` *above* this widget, using the theme's font and
-/// color — cairo does not paint it here.
-///
-/// * [`ChartPane::CpuMem`] — a left % axis (green-tinted) for CPU + a right
-///   MB axis (blue-tinted) for RAM. CPU is drawn 0–100%; RAM is scaled to the
-///   installed RAM (`cfg.mem_max_mb`, like `freq_max_mhz` for the Freq/Temp
-///   pane) so a 10 GB / 16 GB trace reads near the top rather than 63% of the
-///   way down.
-/// * [`ChartPane::FreqTemp`] — a left MHz axis (purple-tinted) + a right °C
-///   axis (red-tinted), and frequency (purple) + temperature (red) series,
-///   each on its own **auto-scaled** axis zoomed to the measured band so a
-///   CPU idling at 50–85 °C spans the full pane height instead of sitting in
-///   the middle of a fixed 0–100 °C axis. When a sensor is absent (all samples
-///   `None`) the axis falls back to `0–` the series-wide ceiling
-///   (`cfg.freq_max_mhz` for MHz, `100 °C` for temperature).
-/// * [`ChartPane::DiskThroughput`] / [`ChartPane::DiskUtil`] — the **per-disk**
-///   panes: one series per physical disk on a single shared y axis, with a
-///   colour-plus-name legend below the plot. The `text_rgba` argument supplies
-///   the theme foreground colour for the legend *names*; the swatch carries
-///   each disk's colour (via [`palette_color`]).
+/// spanning `(w, h)`: [`pane_model`] turns the samples into a [`PaneModel`],
+/// [`paint_model`] renders it. The plot keeps a `TOP_PAD` band above for the
+/// topmost tick label (so it is never clipped by the widget edge) and
+/// left/right gutters for tick labels, sized at draw time from
+/// `ctx.text_extents` so even the widest label (e.g. `"100 °C"`) never
+/// clips.
 ///
 /// A series whose samples are all `None` (no sensor) is skipped. An empty
 /// history paints a blank, valid chart.
@@ -1041,8 +1205,8 @@ pub fn paint_usage_chart(
     samples: &[Sample],
     cfg: &ChartConfig,
     pane: ChartPane,
-    // Theme's foreground (text) colour in `0–1` RGB for the disk legend text
-    // (device *names*). Only the disk panes use it; other panes ignore it.
+    // Theme's foreground (text) colour in `0–1` RGB for the legend text
+    // (series labels / disk names).
     text_rgba: Rgba,
 ) {
     if w <= 0.0 || h <= 0.0 {
@@ -1056,260 +1220,7 @@ pub fn paint_usage_chart(
     // 10pt keeps the tick labels readable at the default 940px window width
     // without crowding the narrow plot — 9pt read as thin/faint on screen.
     ctx.set_font_size(10.0);
-
-    // Disk panes (throughput + utilization) share a special layout: one line
-    // per disk on a **single** bytes/s (or %) axis, with a colour+name legend
-    // below the plot. They do not fit the two-side dual-axis model used by the
-    // other panes, so they short-circuit here with their own painter. The
-    // font is already set above so `measure_gutter` + text extents match the
-    // other panes' sizing.
-    if matches!(pane, ChartPane::DiskThroughput | ChartPane::DiskUtil) {
-        let names = disk_names(samples);
-        if names.is_empty() {
-            // No disk in any sample → blank pane, no series, no legend.
-            return;
-        }
-        let series: Vec<Vec<Option<f64>>> = if matches!(pane, ChartPane::DiskThroughput) {
-            names
-                .iter()
-                .map(|n| per_disk_throughput(samples, n))
-                .collect()
-        } else {
-            names.iter().map(|n| per_disk_util(samples, n)).collect()
-        };
-        const MIN_SPAN_BYTES: f64 = 1_000_000.0;
-        let domain = if matches!(pane, ChartPane::DiskThroughput) {
-            shared_floor_domain(&series, MIN_SPAN_BYTES)
-        } else {
-            (0.0, 100.0)
-        };
-        let tick = if matches!(pane, ChartPane::DiskThroughput) {
-            axis_tick_bytes
-        } else {
-            axis_tick_percent
-        };
-        paint_disk_pane(ctx, w, h, cfg, &names, &series, domain, tick, text_rgba);
-        return;
-    }
-
-    // The dual-axis layout used by every non-disk pane: a left and a right
-    // series, each with its own label, colour, unit-tick formatter, and
-    // `(min, max)` band. Only *which* series is on which side, their z-order,
-    // and their units differ per pane — the layout code below is shared.
-    // The right side is `None` for a single-series pane (`GpuTemp`); in that
-    // case only the left axis + left series is drawn.
-    //
-    // Each series' colour comes from [`PALETTE`] (via `SERIES_*` indices for
-    // the named metric series), so the drawn line, its tick colour, and the
-    // legend swatch all agree by construction.
-    struct PaneSeries {
-        /// Per-sample values (oldest first); `None` for a sample without a reading.
-        values: Vec<Option<f64>>,
-        /// `(min, max)` band that maps to the plot's bottom and top.
-        domain: (f64, f64),
-        /// Colour (0–255); the series' line, tick, and legend swatch use this.
-        color: (u8, u8, u8),
-        /// Unit-tick formatter (percent, GB, MHz, °C, …).
-        tick: fn(f64) -> String,
-    }
-    struct PaneModel {
-        /// The left series (always present).
-        left: PaneSeries,
-        /// The right series, if any.
-        right: Option<PaneSeries>,
-        /// Whether the *front* (top z-order) series is the left one.
-        front_is_left: bool,
-    }
-    let model: PaneModel = match pane {
-        // CpuMem: left = CPU (front, % axis 0–100); right = MEM (back, MB axis).
-        // Both are 0-anchored: the CPU percent band and the RAM band (top = RAM).
-        ChartPane::CpuMem => PaneModel {
-            left: PaneSeries {
-                values: samples.iter().map(|s| Some(s.cpu)).collect(),
-                domain: (0.0, 100.0),
-                color: palette_color(SERIES_CPU),
-                tick: axis_tick_percent,
-            },
-            right: Some(PaneSeries {
-                values: samples
-                    .iter()
-                    .map(|s| Some(s.mem / 100.0 * cfg.mem_max_mb))
-                    .collect(),
-                domain: (0.0, cfg.mem_max_mb),
-                color: palette_color(SERIES_MEM),
-                tick: axis_tick_mb,
-            }),
-            front_is_left: true,
-        },
-        // FreqTemp: left = FREQ (back, MHz axis); right = TEMP (front, °C axis).
-        // Both are auto-scaled to the measured band (zooming to the live range)
-        // with a fallback band (freq ceiling / 0–100 °C) when a sensor is absent.
-        ChartPane::FreqTemp => {
-            let freq: Vec<Option<f64>> = samples.iter().map(|s| s.freq).collect();
-            let temp: Vec<Option<f64>> = samples.iter().map(|s| s.temp).collect();
-            let freq_dom = auto_domain(
-                &freq,
-                (0.0, cfg.freq_max_mhz),
-                FREQ_MIN_SPAN,
-                AUTO_DOMAIN_PAD,
-            );
-            let temp_dom = auto_domain(&temp, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
-            PaneModel {
-                left: PaneSeries {
-                    values: freq,
-                    domain: freq_dom,
-                    color: palette_color(SERIES_FREQ),
-                    tick: axis_tick_mhz,
-                },
-                right: Some(PaneSeries {
-                    values: temp,
-                    domain: temp_dom,
-                    color: palette_color(SERIES_TEMP),
-                    tick: axis_tick_celsius,
-                }),
-                front_is_left: false,
-            }
-        }
-        // GpuUseVram: left = GPU Use (front, % axis 0–100); right = GPU VRAM
-        // (back, % axis 0–100). Both are 0-anchored percents, exactly the
-        // GPU numbers the user is looking at.
-        ChartPane::GpuUseVram => {
-            let use_vals: Vec<Option<f64>> = samples.iter().map(|s| s.gpu_use).collect();
-            let vram_vals: Vec<Option<f64>> = samples.iter().map(|s| s.gpu_vram).collect();
-            PaneModel {
-                left: PaneSeries {
-                    values: use_vals,
-                    domain: (0.0, 100.0),
-                    color: palette_color(SERIES_CPU),
-                    tick: axis_tick_percent,
-                },
-                right: Some(PaneSeries {
-                    values: vram_vals,
-                    domain: (0.0, 100.0),
-                    color: palette_color(SERIES_MEM),
-                    tick: axis_tick_percent,
-                }),
-                front_is_left: true,
-            }
-        }
-        // GpuTemp: single-series pane. The GPU reading auto-scales to the
-        // measured band (0–100 °C fallback when no sample has a reading).
-        ChartPane::GpuTemp => {
-            let temp: Vec<Option<f64>> = samples.iter().map(|s| s.gpu_temp).collect();
-            let temp_dom = auto_domain(&temp, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
-            PaneModel {
-                left: PaneSeries {
-                    values: temp,
-                    domain: temp_dom,
-                    color: palette_color(SERIES_TEMP),
-                    tick: axis_tick_celsius,
-                },
-                right: None,
-                front_is_left: true,
-            }
-        }
-        // Disk panes are handled in the short-circuit above (one series per
-        // disk on a single shared axis, with a legend below the plot), so they
-        // do not participate in the two-side dual-axis layout below. If one
-        // reaches this point the caller passed a disk pane without the
-        // short-circuit — treat it as no-op (return the CpuMem layout as a
-        // safe default) but do not paint.
-        ChartPane::DiskThroughput | ChartPane::DiskUtil => {
-            // Unreachable: `paint_usage_chart` early-returns for disk panes
-            // before this match. Provide a safe fallback for exhaustiveness.
-            PaneModel {
-                left: PaneSeries {
-                    values: samples.iter().map(|s| Some(s.cpu)).collect(),
-                    domain: (0.0, 100.0),
-                    color: palette_color(SERIES_CPU),
-                    tick: axis_tick_percent,
-                },
-                right: None,
-                front_is_left: true,
-            }
-        }
-    };
-    let left = &model.left;
-    let right = &model.right;
-    let front_is_left = model.front_is_left;
-    let labels = |s: &PaneSeries| {
-        let tick: fn(f64) -> String = s.tick;
-        let (dom_min, dom_max) = s.domain;
-        [
-            tick(dom_max),
-            tick((dom_min + dom_max) / 2.0),
-            tick(dom_min),
-        ]
-    };
-    let left_gutter = measure_gutter(ctx, &labels(left));
-    let right_gutter = right
-        .as_ref()
-        .map(|r| measure_gutter(ctx, &labels(r)))
-        .unwrap_or(0.0);
-    let mut plot = plot_rect(w, h, left_gutter, right_gutter);
-    // Reserve the bottom `LEGEND_PAD` band for the swatch+label legend (see
-    // [`paint_legend`]). The disk painter clamps its plot the same way; we
-    // keep `plot_rect` a generic primitive and shrink the height here.
-    plot.h = (plot.h - LEGEND_PAD).max(0.0);
-    debug_assert!(plot.non_negative());
-    draw_gridlines(ctx, &plot);
-    // Draw the back series first, the front over it. For a single-series pane
-    // (`right == None`) the left series is both the front and the back, so
-    // we draw it only once.
-    if let Some(r) = right {
-        let (back, front) = if front_is_left { (r, left) } else { (left, r) };
-        draw_series(
-            ctx,
-            &plot,
-            &back.values,
-            cfg.fill,
-            cfg.capacity,
-            back.domain,
-            back.color,
-        );
-        draw_series(
-            ctx,
-            &plot,
-            &front.values,
-            cfg.fill,
-            cfg.capacity,
-            front.domain,
-            front.color,
-        );
-    } else {
-        draw_series(
-            ctx,
-            &plot,
-            &left.values,
-            cfg.fill,
-            cfg.capacity,
-            left.domain,
-            left.color,
-        );
-    }
-    draw_axis_ticks(
-        ctx,
-        &plot,
-        left.domain,
-        left.color,
-        left.tick,
-        AxisSide::Left,
-    );
-    if let Some(r) = right {
-        draw_axis_ticks(ctx, &plot, r.domain, r.color, r.tick, AxisSide::Right);
-    }
-    // Legend band below the plot, drawn by the shared painter and produced by
-    // the single pure [`legend_items_for_pane`] so the list we draw and the
-    // list the tests observe are the same thing.
-    let items = legend_items_for_pane(pane);
-    paint_legend(
-        ctx,
-        w,
-        plot.oy + plot.h,
-        h - plot.oy - plot.h,
-        &items,
-        text_rgba,
-    );
+    paint_model(ctx, w, h, &pane_model(pane, samples, cfg), cfg, text_rgba);
 }
 
 #[cfg(test)]
@@ -1470,15 +1381,6 @@ mod tests {
         assert_eq!(ticks[2].1, "0 °C");
     }
 
-    #[test]
-    fn test_axis_tick_mhz_units() {
-        assert_eq!(axis_tick_mhz(4000.0), "4 GHz");
-        assert_eq!(axis_tick_mhz(2000.0), "2 GHz");
-        assert_eq!(axis_tick_mhz(1500.0), "1.5 GHz");
-        assert_eq!(axis_tick_mhz(550.0), "550 MHz");
-        assert_eq!(axis_tick_mhz(0.0), "0 MHz");
-    }
-
     // ---- pane-header live readouts -------------------------------------
 
     /// `gig_label` formats a GiB-multiple as GB and everything else as MB.
@@ -1625,42 +1527,87 @@ mod tests {
         assert_eq!(palette_color(666), PALETTE[666 % PALETTE.len()]);
     }
 
+    /// Each pane's legend lists its series labels with the palette colours
+    /// the drawn series use; the disk panes never reach the function (their
+    /// legends come from the disk names via [`pane_model`]).
     #[test]
-    fn test_legend_items_cpu_mem() {
-        let items = legend_items_for_pane(ChartPane::CpuMem);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].0, "CPU");
-        assert_eq!(items[0].1, palette_color(SERIES_CPU));
-        assert_eq!(items[1].0, "Memory");
-        assert_eq!(items[1].1, palette_color(SERIES_MEM));
+    fn test_legend_items_for_pane() {
+        assert_eq!(
+            legend_items_for_pane(ChartPane::CpuMem),
+            vec![
+                ("CPU".into(), palette_color(SERIES_CPU)),
+                ("Memory".into(), palette_color(SERIES_MEM)),
+            ]
+        );
+        assert_eq!(
+            legend_items_for_pane(ChartPane::FreqTemp),
+            vec![
+                ("Freq".into(), palette_color(SERIES_FREQ)),
+                ("Temp".into(), palette_color(SERIES_TEMP)),
+            ]
+        );
+        assert_eq!(
+            legend_items_for_pane(ChartPane::GpuUseVram),
+            vec![
+                ("Use".into(), palette_color(SERIES_CPU)),
+                ("VRAM".into(), palette_color(SERIES_MEM)),
+            ]
+        );
+        assert_eq!(
+            legend_items_for_pane(ChartPane::GpuTemp),
+            vec![("GPU Temp".into(), palette_color(SERIES_TEMP))]
+        );
+        assert!(legend_items_for_pane(ChartPane::DiskThroughput).is_empty());
+        assert!(legend_items_for_pane(ChartPane::DiskUtil).is_empty());
     }
 
+    // ---- pane_model (pure series extraction) ---------------------------
+
+    /// The CpuMem model puts MEM on the right MB axis (back) under CPU on
+    /// the left percent axis (front), each on its own band.
     #[test]
-    fn test_legend_items_freq_temp() {
-        let items = legend_items_for_pane(ChartPane::FreqTemp);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].0, "Freq");
-        assert_eq!(items[0].1, palette_color(SERIES_FREQ));
-        assert_eq!(items[1].0, "Temp");
-        assert_eq!(items[1].1, palette_color(SERIES_TEMP));
+    fn test_pane_model_cpu_mem_sides_and_domains() {
+        let cfg = ChartConfig::default();
+        let model = pane_model(ChartPane::CpuMem, &samples(&[10.0, 20.0]), &cfg);
+        assert_eq!(model.series.len(), 2);
+        assert_eq!(model.series[0].side, AxisSide::Right);
+        assert_eq!(model.series[0].domain, (0.0, cfg.mem_max_mb));
+        assert_eq!(model.series[1].side, AxisSide::Left);
+        assert_eq!(model.series[1].domain, (0.0, 100.0));
+        assert_eq!(model.series[1].values, vec![Some(10.0), Some(20.0)]);
+        assert_eq!(model.legend.len(), 2);
     }
 
+    /// The disk-throughput model yields one series per disk in diskstats
+    /// order, sharing the single floored domain, with legend colours from the
+    /// palette ordinal; a disk-less history yields the blank (empty) model.
     #[test]
-    fn test_legend_items_gpu_use_vram() {
-        let items = legend_items_for_pane(ChartPane::GpuUseVram);
-        assert_eq!(items.len(), 2);
-        assert_eq!(items[0].0, "Use");
-        assert_eq!(items[0].1, palette_color(SERIES_CPU));
-        assert_eq!(items[1].0, "VRAM");
-        assert_eq!(items[1].1, palette_color(SERIES_MEM));
-    }
-
-    #[test]
-    fn test_legend_items_gpu_temp() {
-        let items = legend_items_for_pane(ChartPane::GpuTemp);
-        assert_eq!(items.len(), 1);
-        assert_eq!(items[0].0, "GPU Temp");
-        assert_eq!(items[0].1, palette_color(SERIES_TEMP));
+    fn test_pane_model_disk_throughput() {
+        let cfg = ChartConfig::default();
+        let mut a = sample(0.0);
+        a.disks = vec![
+            disk("sda", Some(1.0), Some(2.0), None),
+            disk("sdb", Some(3.0), Some(4.0), None),
+        ];
+        let model = pane_model(ChartPane::DiskThroughput, &[a], &cfg);
+        assert_eq!(model.series.len(), 2);
+        assert!(model.series.iter().all(|s| s.side == AxisSide::Left));
+        assert_eq!(model.series[0].values, vec![Some(3.0)]);
+        assert_eq!(model.series[1].values, vec![Some(7.0)]);
+        // One shared axis for all disks, floored at MIN_SPAN_BYTES.
+        assert_eq!(model.series[0].domain, model.series[1].domain);
+        assert_eq!(model.series[0].domain, (0.0, 1_000_000.0));
+        assert_eq!(
+            model.legend,
+            vec![
+                ("sda".into(), palette_color(0)),
+                ("sdb".into(), palette_color(1))
+            ]
+        );
+        // No disk in any sample → the blank model.
+        assert!(pane_model(ChartPane::DiskUtil, &[sample(0.0)], &cfg)
+            .series
+            .is_empty());
     }
 
     #[test]
