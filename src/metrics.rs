@@ -3,7 +3,7 @@
 
 use log::warn;
 
-use crate::cpu_status::{read_cpu0_freq_mhz, read_cpu_temp_c};
+use crate::cpu_status::read_cpu0_freq_mhz;
 use crate::disk_status::{read_uptime_secs, DiskSample, DiskStatus};
 use crate::gpu_status::GpuSample;
 
@@ -281,7 +281,12 @@ impl SystemMetrics {
     ///
     /// `mem_used_pct` is the memory utilization percent read by the caller
     /// once per tick (see [`read_meminfo_percent`]) — `None` (a failed or
-    /// zero-MemTotal read) records `0.0`, as before.
+    /// zero-MemTotal read) records `0.0`, as before. `cpu_temp` is the CPU
+    /// temperature the caller reads per tick, gated on the host's
+    /// `cpu_sensors_available` flag: on a VM/container with no CPU hwmon
+    /// sensor the caller passes `None` every tick and the per-tick walk of
+    /// `/sys/class/hwmon` never happens. `None` carries the previous value
+    /// forward, exactly like a failed read.
     ///
     /// CPU% for this interval is computed from the delta since the last call.
     /// The first call has no baseline, so instead of a flat `0.0` it returns
@@ -290,10 +295,10 @@ impl SystemMetrics {
     /// graph series starts at the left edge with a real value; this maps to
     /// `0.0` only when `/proc/uptime` is unreadable (rare on a real Linux
     /// host), preserving the old behavior in that edge case.
-    /// Memory% is read directly from `/proc/meminfo`. Frequency and temperature
-    /// are read from `sysfs`; on a read failure the previous value (or `None`
-    /// for the first sample) is carried forward so the graph doesn't dip to
-    /// zero spuriously. The three GPU fields are likewise carried forward from
+    /// Memory% is read by the caller once per tick and passed in. Frequency
+    /// is a live `sysfs` read; frequency and temperature carry the previous
+    /// value (or `None` for the first sample) forward on a `None` input so
+    /// the graph doesn't dip to zero spuriously. The three GPU fields are likewise carried forward from
     /// the previous sample when `gpu` is `None` — for the first call the value
     /// is `None`, and the caller on a host with no GPU can keep skipping the
     /// per-tick GPU read by passing `None` every tick (see
@@ -308,21 +313,28 @@ impl SystemMetrics {
     /// subsequent samples measure the interval since the previous one. Both
     /// fall back to `None` when `/proc/uptime` is unreadable, in which
     /// case the UI shows a blank instead of a fake zero.
-    pub fn push_sample(&mut self, gpu: Option<GpuSample>, mem_used_pct: Option<f64>) {
+    pub fn push_sample(
+        &mut self,
+        gpu: Option<GpuSample>,
+        mem_used_pct: Option<f64>,
+        cpu_temp: Option<f64>,
+    ) {
         let cpu = self.sample_cpu().unwrap_or(0.0);
         let mem = mem_used_pct.unwrap_or(0.0);
         let disks = self.disk.snapshot();
         log::debug!("cpu used {cpu:.1}% (mem {mem:.1}%)");
-        // Frequency and temperature are live reads; when a read fails the
-        // previous value (if any) is carried forward so a momentary `sysfs`
-        // hiccup doesn't blank the series. `prev` is a borrow of the last
-        // sample — no clone per tick.
+        // Frequency is a live read; when it fails the previous value (if any)
+        // is carried forward so a momentary `sysfs` hiccup doesn't blank the
+        // series. `prev` is a borrow of the last sample — no clone per tick.
         let prev = self.history.last();
         let freq = match read_cpu0_freq_mhz() {
             Some(f) => Some(f),
             None => prev.as_ref().and_then(|s| s.freq),
         };
-        let temp = match read_cpu_temp_c() {
+        // Temperature arrives already gated by the caller's
+        // `cpu_sensors_available` flag; `None` carries the previous value
+        // forward, same as a failed read.
+        let temp = match cpu_temp {
             Some(t) => Some(t),
             None => prev.as_ref().and_then(|s| s.temp),
         };

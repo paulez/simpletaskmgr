@@ -191,11 +191,12 @@ impl State {
         let gpu = crate::gpu_status::read_gpu_card();
         let gpu_available = gpu.is_some();
         let cpu_sensors_available = crate::cpu_status::cpu_sensors_available();
+        let cpu_temp = probe_cpu_temp(cpu_sensors_available);
         let mut metrics = SystemMetrics::new();
         // Initial sample: establish the /proc/stat baseline the same way the
         // CPU path does today; pass the probe result and this tick's memory
         // used-% so the first `Sample`'s GPU and memory fields are populated.
-        metrics.push_sample(gpu, crate::metrics::read_meminfo_percent());
+        metrics.push_sample(gpu, crate::metrics::read_meminfo_percent(), cpu_temp);
         Self {
             process_list,
             metrics,
@@ -266,6 +267,7 @@ impl State {
         // One `/proc/meminfo` read per tick feeds the memory series; the same
         // file's MemTotal is cached once in `ProcessList` for the MEM% cells.
         let mem_used_pct = crate::metrics::read_meminfo_percent();
+        let cpu_temp = probe_cpu_temp(self.cpu_sensors_available);
         self.process_list.update_process_list();
         // Per-tick GPU read. On a host with no readable card we skip the read
         // on most ticks rather than burning work we know will fail, and
@@ -275,7 +277,7 @@ impl State {
         // reading forward when the read fails, so a momentary backend hiccup
         // doesn't blank the series (same rule as `freq`/`temp`).
         let gpu = self.refresh_gpu(&crate::gpu_status::read_gpu_card);
-        self.metrics.push_sample(gpu, mem_used_pct);
+        self.metrics.push_sample(gpu, mem_used_pct, cpu_temp);
     }
 
     /// Samples the GPU for one tick, re-probing for a card that appeared
@@ -506,6 +508,18 @@ fn restart_timer(
         glib::ControlFlow::Continue
     });
     state_t.borrow_mut().timer_id.set(Some(id));
+}
+
+/// Reads the CPU temperature only when the startup probe found at least one
+/// sensor source: on a VM/container with no CPU hwmon sensor the per-tick
+/// walk of `/sys/class/hwmon` can never succeed, so the scan is skipped
+/// entirely and `push_sample` carries the (never-set) `None` forward.
+fn probe_cpu_temp(sensors_available: bool) -> Option<f64> {
+    if sensors_available {
+        crate::cpu_status::read_cpu_temp_c()
+    } else {
+        None
+    }
 }
 
 /// Builds the one [`ChartConfig`] for the session: the two axis maxima are
