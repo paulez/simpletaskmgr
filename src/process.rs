@@ -450,8 +450,7 @@ mod tests {
         assert_eq!(proc(1, percent).cpu_percent_str(), expected);
     }
 
-    /// `mem_percent` starts unknown until a refresh has measured it, and a
-    /// known value formats like CPU% while `None` formats to an empty cell.
+    /// `mem_percent` starts unknown until a refresh has measured it.
     #[test]
     fn test_mem_percent_defaults_to_unknown_and_formats() {
         let p = proc(1, 0.0);
@@ -465,8 +464,7 @@ mod tests {
         assert_eq!(known.mem_percent_str(), "43.0%");
     }
 
-    /// `owner_display` shows the resolved user name, falling back to the
-    /// numeric uid when no passwd entry exists for it (empty username).
+    /// `owner_display` falls back to the numeric uid when there is no passwd entry.
     #[test]
     fn test_owner_display_falls_back_to_uid() {
         let p = proc(1, 0.0);
@@ -478,31 +476,52 @@ mod tests {
         assert_eq!(unknown.owner_display(), "4242");
     }
 
-    /// `ProcessItem` mirrors `mem_percent_str` from the current snapshot.
+    /// `ProcessItem` is a pure value wrapper: it exposes the stable `pid`, keeps
+    /// a snapshot equal to the source, clones independently, and the moved
+    /// construction used by `update_process_list` yields an identical row.
     #[test]
-    fn test_process_item_mem_percent_str() {
-        let mut p = proc(7, 12.34);
-        p.mem_percent = Some(3.5);
+    fn test_process_item_is_a_value_wrapper() {
+        let p = proc(7, 12.34);
         let item = ProcessItem::new(&p);
-        assert_eq!(item.mem_percent_str(), "3.5%");
+        assert_eq!(item.pid, 7);
+        assert_eq!(item.value, p);
+        assert_eq!(item.clone(), item);
+
+        let owned = p;
+        let from_owned = ProcessItem {
+            pid: owned.pid,
+            value: owned,
+        };
+        assert_eq!(from_owned, item);
     }
 
+    /// The formatted cell strings mirror the current snapshot, and the fields a
+    /// row has not measured yet read as blank rather than as a zero.
     #[test]
-    fn test_disk_speeds_default_to_unknown() {
-        let p = proc(1, 0.0);
-        assert!(p.disk_read_speed.is_none());
-        assert!(p.disk_write_speed.is_none());
+    fn test_cell_strings_mirror_the_snapshot() {
+        let p = proc(7, 12.34);
+        let item = ProcessItem::new(&p);
+        assert_eq!(item.cpu_percent_str(), "12.3%");
+        assert_eq!(item.mem_percent_str(), "");
         assert_eq!(p.disk_read_str(), "");
         assert_eq!(p.disk_write_str(), "");
-    }
 
-    #[test]
-    fn test_disk_str_formats_known_rates() {
-        let mut p = proc(1, 0.0);
-        p.disk_read_speed = Some(1024.0 * 1024.0 * 1.5);
-        p.disk_write_speed = Some(950.0);
-        assert_eq!(p.disk_read_str(), "1.5 MiB/s");
-        assert_eq!(p.disk_write_str(), "950 B/s");
+        let mut measured = proc(7, 0.0);
+        measured.mem_percent = Some(3.5);
+        measured.disk_read_speed = Some(1024.0 * 1024.0 * 1.5);
+        measured.disk_write_speed = Some(950.0);
+        let item = ProcessItem::new(&measured);
+        assert_eq!(item.mem_percent_str(), "3.5%");
+        assert_eq!(measured.disk_read_str(), "1.5 MiB/s");
+        assert_eq!(measured.disk_write_str(), "950 B/s");
+
+        let mut unknown = proc(7, 0.0);
+        unknown.mem_percent = Some(42.96);
+        assert_eq!(unknown.mem_percent_str(), "43.0%");
+
+        unknown.username = String::new();
+        unknown.ruid = 4242;
+        assert_eq!(unknown.owner_display(), "4242");
     }
 
     /// `format_disk_speed` scales B → KiB → MiB → GiB → TiB and rounds to one
@@ -518,45 +537,6 @@ mod tests {
     #[case::above_tib(Some(1024.0 * 1024.0 * 1024.0 * 1024.0 * 3072.0), "3072.0 TiB/s")]
     fn test_format_disk_speed(#[case] bytes_per_sec: Option<f64>, #[case] expected: &str) {
         assert_eq!(format_disk_speed(bytes_per_sec), expected);
-    }
-
-    /// A `ProcessItem` exposes its stable `pid` and a current snapshot.
-    #[test]
-    fn test_process_item_new_and_value() {
-        let p = proc(7, 12.34);
-        let item = ProcessItem::new(&p);
-        assert_eq!(item.pid, 7);
-        assert_eq!(item.value, p);
-        assert_eq!(item.cpu_percent_str(), "12.3%");
-    }
-
-    /// A row is a pure value: cloning it yields an independent, equal copy.
-    #[test]
-    fn test_process_item_clone_is_value_copy() {
-        let a = proc(7, 1.0);
-        let item = ProcessItem::new(&a);
-        let cloned = item.clone();
-        assert_eq!(cloned, item);
-        assert_eq!(cloned.value.cpu_percent, 1.0);
-        assert_eq!(cloned.pid, item.pid);
-    }
-
-    /// Constructing a row by moving an owned value is byte-for-byte the same
-    /// row as the borrowed `new(&p)` path — this pins the `update_process_list`
-    /// refactor, which moved `refresh_process_list`'s output into rows instead
-    /// of cloning each one.
-    #[test]
-    fn test_process_item_moved_construction_matches_borrowed() {
-        let p = proc(7, 1.0);
-        let from_ref = ProcessItem::new(&p);
-        let owned = p;
-        let from_owned = ProcessItem {
-            pid: owned.pid,
-            value: owned,
-        };
-        assert_eq!(from_owned, from_ref);
-        assert_eq!(from_owned.pid, 7);
-        assert_eq!(from_owned.value.name, "name7");
     }
 
     /// `resolve_process_name` prefers the `argv[0]` basename so a name longer
