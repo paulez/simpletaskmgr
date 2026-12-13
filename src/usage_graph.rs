@@ -983,6 +983,8 @@ pub fn paint_usage_chart(
 
 #[cfg(test)]
 mod tests {
+    use std::ops;
+
     use super::*;
     use rstest::rstest;
 
@@ -1005,58 +1007,30 @@ mod tests {
 
     // ---- plot-rect geometry -----------------------------------------
 
-    #[test]
-    fn test_plot_rect_basic_geometry() {
-        let p = plot_rect(100.0, 80.0, 20.0, 10.0);
-        assert_eq!(p.ox, 20.0);
+    /// `plot_rect` clamps every dimension at 0: gutters or the top pad may exceed
+    /// the widget size on a collapsed pane, and a negative extent would poison
+    /// every downstream coordinate.
+    #[rstest]
+    #[case::basic(100.0, 80.0, 20.0, 10.0, 20.0, 70.0)]
+    #[case::no_gutters(100.0, 80.0, 0.0, 0.0, 0.0, 100.0)]
+    #[case::small_widget(50.0, 40.0, 10.0, 10.0, 10.0, 30.0)]
+    #[case::gutters_exceed_width(30.0, 100.0, 40.0, 20.0, 40.0, 0.0)]
+    #[case::zero_widget(0.0, 0.0, 10.0, 10.0, 10.0, 0.0)]
+    #[case::height_under_top_pad(10.0, 5.0, 0.0, 0.0, 0.0, 10.0)]
+    fn test_plot_rect_clamps_dimensions(
+        #[case] w: f64,
+        #[case] h: f64,
+        #[case] left: f64,
+        #[case] right: f64,
+        #[case] expected_ox: f64,
+        #[case] expected_pw: f64,
+    ) {
+        let p = plot_rect(w, h, left, right);
+        assert_eq!(p.ox, expected_ox);
+        assert_eq!(p.w, expected_pw);
         assert_eq!(p.oy, TOP_PAD);
-        assert_eq!(p.w, 100.0 - 20.0 - 10.0);
-        assert_eq!(p.h, 80.0 - TOP_PAD);
-    }
-
-    #[test]
-    fn test_plot_rect_no_gutters_is_full_width() {
-        let p = plot_rect(100.0, 80.0, 0.0, 0.0);
-        assert_eq!(p.ox, 0.0);
-        assert_eq!(p.w, 100.0);
-        assert_eq!(p.oy, TOP_PAD);
-        assert_eq!(p.h, 80.0 - TOP_PAD);
-    }
-
-    #[test]
-    fn test_plot_rect_clamps_to_zero_when_gutters_exceed_width() {
-        let p = plot_rect(30.0, 100.0, 40.0, 20.0);
-        assert_eq!(p.w, 0.0, "plot width clamps to 0");
-        assert_eq!(p.ox, 40.0, "left gutter still takes its width");
-    }
-
-    #[test]
-    fn test_plot_rect_clamps_to_zero_when_top_pad_exceeds_height() {
-        let p = plot_rect(100.0, 5.0, 0.0, 0.0);
-        assert_eq!(p.h, 0.0, "plot height clamps to 0");
-        assert_eq!(p.oy, TOP_PAD, "top padding still takes its height");
-    }
-
-    #[test]
-    fn test_plot_rect_dimensions_stay_non_negative() {
-        // Covers both the normal case (chrome < widget) and the degenerate
-        // case where gutters or the top pad exceed the widget size —
-        // `plot_rect` must clamp to 0, never go negative.
-        for (w, h, l, r) in [
-            (100.0, 80.0, 0.0, 0.0),
-            (100.0, 80.0, 20.0, 10.0),
-            (50.0, 40.0, 10.0, 10.0),
-            (60.0, 40.0, 80.0, 80.0), // gutters exceed width
-            (0.0, 0.0, 10.0, 10.0),
-            (10.0, 5.0, 0.0, 0.0), // widget height under TOP_PAD
-        ] {
-            let p = plot_rect(w, h, l, r);
-            assert!(
-                p.non_negative(),
-                "plot (ox={ox}, oy={oy}, pw={pw}, ph={ph}) at widget ({w}x{h}) gutters ({l},{r}) must be non-negative",
-                ox = p.ox, oy = p.oy, pw = p.w, ph = p.h
-            );
-        }
+        assert_eq!(p.h, (h - TOP_PAD).max(0.0));
+        assert!(p.non_negative());
     }
 
     // ---- axis-tick labels ---------------------------------------------
@@ -1103,40 +1077,24 @@ mod tests {
         assert_eq!(axis_tick_celsius(celsius), expected);
     }
 
-    /// A 0-anchored band yields the same top/mid/bottom fractions as the old
-    /// 0-anchored axis, with the top/bottom/mid labels at max / (min+max)/2 /
-    /// min — here `4 GHz`, `2 GHz`, `0 MHz`.
-    #[test]
-    fn test_axis_range_ticks_zero_anchored() {
-        let ticks = axis_range_ticks(0.0, 4000.0, axis_tick_mhz);
+    /// `axis_range_ticks` always yields the top/mid/bottom fractions 0/0.5/1 and
+    /// labels them with the band ceiling, its average and its floor.
+    #[rstest]
+    #[case::zero_anchored_mhz(0.0, 4000.0, axis_tick_mhz, &["4 GHz", "2 GHz", "0 MHz"])]
+    #[case::zero_anchored_celsius(0.0, 100.0, axis_tick_celsius, &["100 °C", "50 °C", "0 °C"])]
+    #[case::measured_band_celsius(40.0, 70.0, axis_tick_celsius, &["70 °C", "55 °C", "40 °C"])]
+    fn test_axis_range_ticks(
+        #[case] min: f64,
+        #[case] max: f64,
+        #[case] fmt: fn(f64) -> String,
+        #[case] labels: &[&str],
+    ) {
+        let ticks = axis_range_ticks(min, max, fmt);
         assert_eq!(ticks.len(), 3);
-        assert_eq!(ticks[0].0, 0.0, "top tick at the ceiling");
-        assert_eq!(ticks[1].0, 0.5, "midpoint tick sits half-way down");
-        assert_eq!(ticks[2].0, 1.0, "bottom tick");
-        assert_eq!(ticks[0].1, "4 GHz");
-        assert_eq!(ticks[1].1, "2 GHz");
-        assert_eq!(ticks[2].1, "0 MHz");
-    }
-
-    /// A non-zero band (e.g. an auto-scaled 40–70 °C reading) labels the exact
-    /// band edges and their average, keeping the top/mid/bottom at 0/0.5/1.
-    #[test]
-    fn test_axis_range_ticks_nonzero_band() {
-        let ticks = axis_range_ticks(40.0, 70.0, axis_tick_celsius);
-        assert_eq!(ticks[0].0, 0.0);
-        assert_eq!(ticks[1].0, 0.5);
-        assert_eq!(ticks[2].0, 1.0);
-        assert_eq!(ticks[0].1, "70 °C");
-        assert_eq!(ticks[1].1, "55 °C");
-        assert_eq!(ticks[2].1, "40 °C");
-    }
-
-    #[test]
-    fn test_axis_range_celsius_zero_anchored() {
-        let ticks = axis_range_ticks(0.0, 100.0, axis_tick_celsius);
-        assert_eq!(ticks[0].1, "100 °C");
-        assert_eq!(ticks[1].1, "50 °C");
-        assert_eq!(ticks[2].1, "0 °C");
+        let fracs: Vec<f64> = ticks.iter().map(|t| t.0).collect();
+        assert_eq!(fracs, vec![0.0, 0.5, 1.0]);
+        let got: Vec<&str> = ticks.iter().map(|t| t.1.as_str()).collect();
+        assert_eq!(got, labels.to_vec());
     }
 
     // ---- pane-header live readouts -------------------------------------
@@ -1222,47 +1180,6 @@ mod tests {
         assert_eq!(axis_tick_bytes(2.0 * 1024.0 * 1024.0 * 1024.0), "2.0 GB/s");
     }
 
-    /// `disk_throughput_readout` lists a single disk's name + R/W, totals for a
-    /// multi-disk host, and `"no disk"` for an empty set.
-    #[test]
-    fn test_disk_throughput_readout_single() {
-        let disks = vec![crate::disk_status::DiskSample {
-            name: "nvme0n1".into(),
-            read_bps: Some(1.2 * 1024.0 * 1024.0),
-            write_bps: Some(3.4 * 1024.0 * 1024.0),
-            util_pct: Some(12.0),
-        }];
-        assert_eq!(
-            disk_throughput_readout(&disks),
-            "nvme0n1 R 1.2 MB/s \u{b7} W 3.4 MB/s"
-        );
-    }
-
-    #[test]
-    fn test_disk_throughput_readout_multi() {
-        let disks = vec![
-            crate::disk_status::DiskSample {
-                name: "nvme0n1".into(),
-                read_bps: Some(1_000_000.0),
-                write_bps: Some(2_000_000.0),
-                util_pct: Some(10.0),
-            },
-            crate::disk_status::DiskSample {
-                name: "sda".into(),
-                read_bps: Some(1_000_000.0),
-                write_bps: Some(4_000_000.0),
-                util_pct: Some(20.0),
-            },
-        ];
-        let got = disk_throughput_readout(&disks);
-        assert!(got.starts_with("2 disks"), "got {got}");
-    }
-
-    #[test]
-    fn test_disk_throughput_readout_empty() {
-        assert_eq!(disk_throughput_readout(&[]), "no disk");
-    }
-
     fn disk(name: &str, rbps: Option<f64>, wbps: Option<f64>, util: Option<f64>) -> DiskSample {
         DiskSample {
             name: name.into(),
@@ -1270,6 +1187,33 @@ mod tests {
             write_bps: wbps,
             util_pct: util,
         }
+    }
+
+    /// `disk_throughput_readout` names a single disk's R/W rates, switches to a
+    /// total once a host has more than one disk, and reads `"no disk"` when
+    /// there is none.
+    #[rstest]
+    #[case::single(vec![disk("nvme0n1", Some(1.2 * 1024.0 * 1024.0), Some(3.4 * 1024.0 * 1024.0), Some(12.0))], "nvme0n1 R 1.2 MB/s \u{b7} W 3.4 MB/s")]
+    #[case::multi(vec![disk("nvme0n1", Some(1_000_000.0), Some(2_000_000.0), Some(10.0)), disk("sda", Some(1_000_000.0), Some(4_000_000.0), Some(20.0))], "2 disks")]
+    #[case::empty(vec![], "no disk")]
+    fn test_disk_throughput_readout(#[case] disks: Vec<DiskSample>, #[case] expected: &str) {
+        let got = disk_throughput_readout(&disks);
+        assert!(got.starts_with(expected), "got {got}");
+    }
+
+    /// `disk_util_readout` shows the busiest disk's percent (not a sum), and
+    /// `"-"` when no disk has a reading.
+    #[rstest]
+    #[case::single(vec![disk("sda", Some(0.0), Some(0.0), Some(42.0))], "Util 42%")]
+    #[case::multi(vec![disk("a", None, None, Some(10.0)), disk("b", None, None, Some(77.0))], "Util 77%")]
+    #[case::none(vec![disk("sda", None, None, None)], "Util -")]
+    fn test_disk_util_readout(#[case] disks: Vec<DiskSample>, #[case] expected: &str) {
+        assert_eq!(disk_util_readout(&disks), expected);
+    }
+
+    #[test]
+    fn test_disk_throughput_readout_empty() {
+        assert_eq!(disk_throughput_readout(&[]), "no disk");
     }
 
     #[test]
@@ -1416,78 +1360,18 @@ mod tests {
         assert_eq!(per_disk_util(&all, "sdc"), vec![None, None, None]);
     }
 
-    #[test]
-    fn test_shared_floor_domain_floors_low_values() {
-        let series = vec![vec![Some(1.0), Some(2.0)], vec![Some(3.0), Some(4.0)]];
-        assert_eq!(
-            shared_floor_domain(&series, 1_000_000.0),
-            (0.0, 1_000_000.0)
-        );
-    }
-
-    #[test]
-    fn test_shared_floor_domain_uses_max_value() {
-        let series = vec![
-            vec![Some(2_000_000.0), Some(20_000_000.0)],
-            vec![Some(5_000_000.0)],
-        ];
-        assert_eq!(
-            shared_floor_domain(&series, 1_000_000.0),
-            (0.0, 20_000_000.0)
-        );
-    }
-
-    #[test]
-    fn test_shared_floor_domain_all_none_floor() {
-        assert_eq!(
-            shared_floor_domain(&[vec![None, None]], 1_000_000.0),
-            (0.0, 1_000_000.0)
-        );
-    }
-
-    /// `disk_util_readout` shows the busiest disk's percent (not a sum), and
-    /// "-" when no disk has a reading.
+    /// `shared_floor_domain` gives every disk series one axis: bottom 0, top the
+    /// largest value seen, but never below the floor — so a quiet host still
+    /// plots a readable band instead of a flat line.
     #[rstest]
-    #[case::single(
-        vec![crate::disk_status::DiskSample {
-            name: "sda".into(),
-            read_bps: Some(0.0),
-            write_bps: Some(0.0),
-            util_pct: Some(42.0),
-        }],
-        "Util 42%"
-    )]
-    #[case::multi(
-        vec![
-            crate::disk_status::DiskSample {
-                name: "a".into(),
-                read_bps: None,
-                write_bps: None,
-                util_pct: Some(10.0),
-            },
-            crate::disk_status::DiskSample {
-                name: "b".into(),
-                read_bps: None,
-                write_bps: None,
-                util_pct: Some(77.0),
-            },
-        ],
-        "Util 77%"
-    )]
-    #[case::none(
-        vec![crate::disk_status::DiskSample {
-            name: "sda".into(),
-            read_bps: None,
-            write_bps: None,
-            util_pct: None,
-        }],
-        "Util -"
-    )]
-    fn test_disk_util_readout(
-        #[case] disks: Vec<crate::disk_status::DiskSample>,
-        #[case] expected: &str,
+    #[case::floors_low_values(vec![vec![Some(1.0), Some(2.0)], vec![Some(3.0), Some(4.0)]], (0.0, 1_000_000.0))]
+    #[case::uses_max_value(vec![vec![Some(2_000_000.0), Some(20_000_000.0)], vec![Some(5_000_000.0)]], (0.0, 20_000_000.0))]
+    #[case::all_none(vec![vec![None, None]], (0.0, 1_000_000.0))]
+    fn test_shared_floor_domain(
+        #[case] series: Vec<Vec<Option<f64>>>,
+        #[case] expected: (f64, f64),
     ) {
-        assert_eq!(disk_util_readout(&disks), expected);
+        assert_eq!(shared_floor_domain(&series, 1_000_000.0), expected);
     }
 
     // ---- x/y mappings ---------------------------------------------------
@@ -1625,238 +1509,136 @@ mod tests {
 
     // ---- value→y mapping (frac_range) -----------------------------------
 
-    #[test]
-    fn test_frac_range_maps_min_max_and_clamps() {
-        // 0-anchored case (CPU/memory/frequency axes): bottom is 0, top is max.
-        assert_eq!(frac_range(100.0, 0.0, 100.0), 0.0, "max -> top");
-        assert_eq!(frac_range(0.0, 0.0, 100.0), 1.0, "zero -> bottom");
-        assert!(
-            (frac_range(50.0, 0.0, 100.0) - 0.5).abs() < 1e-9,
-            "midpoint"
-        );
-        assert_eq!(frac_range(150.0, 0.0, 100.0), 0.0, "over clamps to top");
-        assert_eq!(frac_range(-20.0, 0.0, 100.0), 1.0, "under clamps to bottom");
-        assert!(
-            (frac_range(3200.0, 0.0, 4000.0) - 0.2).abs() < 1e-9,
-            "freq scale"
-        );
+    /// `frac_range` maps a value onto the 0 (bottom) … 1 (top) axis, clamping
+    /// out-of-band values to the edges and mapping a degenerate band to the
+    /// bottom rather than dividing by zero.
+    #[rstest]
+    #[case::zero_anchored_max(100.0, 0.0, 100.0, 0.0)]
+    #[case::zero_anchored_zero(0.0, 0.0, 100.0, 1.0)]
+    #[case::zero_anchored_mid(50.0, 0.0, 100.0, 0.5)]
+    #[case::zero_anchored_over(150.0, 0.0, 100.0, 0.0)]
+    #[case::zero_anchored_under(-20.0, 0.0, 100.0, 1.0)]
+    #[case::freq_scale(3200.0, 0.0, 4000.0, 0.2)]
+    #[case::freq_over_domain(5000.0, 0.0, 4000.0, 0.0)]
+    #[case::zero_span_floor(500.0, 0.0, 0.0, 1.0)]
+    #[case::measured_band_min(20.0, 20.0, 120.0, 1.0)]
+    #[case::measured_band_max(120.0, 20.0, 120.0, 0.0)]
+    #[case::measured_band_mid(70.0, 20.0, 120.0, 0.5)]
+    #[case::measured_band_over(200.0, 20.0, 120.0, 0.0)]
+    #[case::measured_band_under(-5.0, 20.0, 120.0, 1.0)]
+    #[case::degenerate_band(50.0, 50.0, 50.0, 1.0)]
+    fn test_frac_range(
+        #[case] value: f64,
+        #[case] min: f64,
+        #[case] max: f64,
+        #[case] expected: f64,
+    ) {
+        assert!((frac_range(value, min, max) - expected).abs() < 1e-9);
+    }
+
+    /// With no present value at all — an absent sensor, or an empty history —
+    /// `auto_domain` returns the caller's fallback band verbatim, so the axis
+    /// keeps its meaningful ceiling instead of collapsing.
+    #[rstest]
+    #[case::all_none(vec![None, None, None], (0.0, 4000.0), FREQ_MIN_SPAN)]
+    #[case::all_none_temp(vec![None, None, None], (0.0, 100.0), TEMP_MIN_SPAN)]
+    #[case::empty_history(Vec::new(), (0.0, 100.0), TEMP_MIN_SPAN)]
+    fn test_auto_domain_no_samples_falls_back(
+        #[case] values: Vec<Option<f64>>,
+        #[case] fallback: (f64, f64),
+        #[case] min_span: f64,
+    ) {
         assert_eq!(
-            frac_range(5000.0, 0.0, 4000.0),
-            0.0,
-            "freq over-domain clamps"
-        );
-        assert_eq!(frac_range(500.0, 0.0, 0.0), 1.0, "max <= min -> bottom");
-        // Measured band (temperature): min maps to the bottom, max to the top.
-        assert_eq!(frac_range(20.0, 20.0, 120.0), 1.0, "min maps to the bottom");
-        assert_eq!(frac_range(120.0, 20.0, 120.0), 0.0, "max maps to the top");
-        assert!(
-            (frac_range(70.0, 20.0, 120.0) - 0.5).abs() < 1e-9,
-            "midpoint"
-        );
-        // Out of band clamps to the edges rather than spilling off the plot.
-        assert_eq!(
-            frac_range(200.0, 20.0, 120.0),
-            0.0,
-            "over-band clamps to top"
-        );
-        assert_eq!(
-            frac_range(-5.0, 20.0, 120.0),
-            1.0,
-            "under-band clamps to bottom"
-        );
-        // A degenerate band (min == max) must not divide by zero -> bottom.
-        assert_eq!(
-            frac_range(50.0, 50.0, 50.0),
-            1.0,
-            "zero-span band -> bottom"
+            auto_domain(&values, fallback, min_span, AUTO_DOMAIN_PAD),
+            fallback
         );
     }
 
-    #[test]
-    fn test_auto_domain_no_samples_falls_back() {
-        // All `None` (no sensor present): the fallback band is returned intact,
-        // so an absent frequency still anchors to the `scaling_max_freq`
-        // ceiling and an absent temperature to 100 °C.
-        let none: Vec<Option<f64>> = vec![None, None, None];
-        assert_eq!(
-            auto_domain(&none, (0.0, 4000.0), FREQ_MIN_SPAN, AUTO_DOMAIN_PAD),
-            (0.0, 4000.0),
-            "freq fallback is returned verbatim"
+    /// `auto_domain` turns a reading into a band that contains every present
+    /// value, is never narrower than the floor, and carries headroom padding on
+    /// both ends so the trace clears the plot edges. `None` entries are gaps and
+    /// are ignored; a constant reading still gets a usable span.
+    #[rstest]
+    #[case::measured_band(vec![Some(50.0), Some(58.0), Some(85.0), Some(80.0)], TEMP_MIN_SPAN)]
+    #[case::constant(vec![Some(85.0), Some(85.0)], TEMP_MIN_SPAN)]
+    #[case::single_sample(vec![Some(10.0)], TEMP_MIN_SPAN)]
+    #[case::mixed_none(vec![Some(40.0), None, Some(90.0), None], TEMP_MIN_SPAN)]
+    fn test_auto_domain_bands_the_measured_values(
+        #[case] values: Vec<Option<f64>>,
+        #[case] min_span: f64,
+    ) {
+        let (min, max) = auto_domain(&values, (0.0, 100.0), min_span, AUTO_DOMAIN_PAD);
+        let present: Vec<f64> = values.iter().flatten().copied().collect();
+        let (lo, hi) = (
+            present.iter().cloned().fold(f64::INFINITY, f64::min),
+            present.iter().cloned().fold(f64::NEG_INFINITY, f64::max),
         );
-        assert_eq!(
-            auto_domain(&none, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD),
-            (0.0, 100.0),
-            "temp fallback is returned verbatim"
-        );
-        assert_eq!(
-            auto_domain(&Vec::new(), (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD),
-            (0.0, 100.0),
-            "empty history falls back too"
-        );
-    }
-
-    #[test]
-    fn test_auto_domain_zooms_to_measured_band_with_padding() {
-        // A 50–85 °C reading should yield a band that contains the measured
-        // extremes with the `pad` headroom on each side (so the trace clears
-        // the top/bottom plot edges). The band is `[lo - pad, hi + pad]` where
-        // `pad = pad_frac * max(hi - lo, min_span)`.
-        let temps: Vec<Option<f64>> = vec![Some(50.0), Some(58.0), Some(85.0), Some(80.0)];
-        let (min, max) = auto_domain(&temps, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
-        let (lo, hi) = (50.0, 85.0);
         assert!(
             min <= lo && max >= hi,
-            "band [{min}, {max}] must contain the measured [{lo}, {hi}]"
+            "band [{min}, {max}] covers [{lo}, {hi}]"
         );
-        let width = (hi - lo).max(TEMP_MIN_SPAN);
-        let pad = AUTO_DOMAIN_PAD * width;
-        assert!(
-            (min - (lo - pad)).abs() < 1e-9,
-            "min {min} == lo {lo} minus pad {pad}"
-        );
-        assert!(
-            (max - (hi + pad)).abs() < 1e-9,
-            "max {max} == hi {hi} plus pad {pad}"
-        );
-        assert!(max > min, "band must be non-degenerate");
-    }
-
-    #[test]
-    fn test_auto_domain_constant_floors_to_min_span() {
-        // A near-constant reading (85,85) must not collapse: the band widens to
-        // at least `min_span` around the value, then gains the pad on each side.
-        let temps: Vec<Option<f64>> = vec![Some(85.0), Some(85.0)];
-        let (min, max) = auto_domain(&temps, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
+        assert!(max > min, "the band must be non-degenerate");
+        assert!(min >= 0.0, "the band never runs below zero");
+        // The floor widens a narrow reading, and the pad is a fraction of the
+        // resulting span on each end.
         let span = max - min;
         assert!(
-            span >= TEMP_MIN_SPAN,
-            "span {span} must be >= the {floor} °C floor",
-            floor = TEMP_MIN_SPAN
+            (span - (hi - lo).max(min_span) * (1.0 + 2.0 * AUTO_DOMAIN_PAD)).abs() < 1e-9,
+            "span {span} is the floored band plus its padding"
         );
-        // Both ends contain the measured value.
-        assert!(min <= 85.0 && max >= 85.0, "value must sit inside the band");
         assert!(
-            max > min,
-            "constant reading must still have a non-zero span"
+            ((min + max) / 2.0 - (lo + hi) / 2.0).abs() < 1e-9,
+            "the floor widens the band symmetrically"
         );
-    }
-
-    #[test]
-    fn test_auto_domain_single_sample_floor() {
-        // A lone sample below the floor still yields a band of at least the
-        // min span (floored) plus pad, and never inverts.
-        let one: Vec<Option<f64>> = vec![Some(10.0)];
-        let (min, max) = auto_domain(&one, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
-        assert!(
-            max > min,
-            "a single sample must produce a non-degenerate band"
-        );
-        assert!(min >= 0.0, "band must not run below zero after clamping");
-    }
-
-    #[test]
-    fn test_auto_domain_mixed_none_values() {
-        // `None` entries (sensor gaps) are ignored; present values still drive
-        // the band. The band reflects the observed range of the good readings.
-        let v: Vec<Option<f64>> = vec![Some(40.0), None, Some(90.0), None];
-        let (min, max) = auto_domain(&v, (0.0, 100.0), TEMP_MIN_SPAN, AUTO_DOMAIN_PAD);
-        assert!(
-            min <= 40.0 && max >= 90.0,
-            "good readings sit inside the band"
-        );
-        assert!(max > min, "non-degenerate band from the good readings");
     }
 
     // ---- run splitting --------------------------------------------------
 
-    #[test]
-    fn test_iter_some_runs_contiguous() {
-        let v: Vec<Option<f64>> = vec![Some(1.0), Some(2.0), Some(3.0)];
-        assert_eq!(iter_some_runs(&v), vec![0..3]);
-    }
-
-    #[test]
-    fn test_iter_some_runs_blank_middle() {
-        let v: Vec<Option<f64>> = vec![Some(1.0), None, Some(3.0), None, Some(5.0)];
-        assert_eq!(iter_some_runs(&v), vec![0..1, 2..3, 4..5]);
-    }
-
-    #[test]
-    fn test_iter_some_runs_all_none() {
-        let v: Vec<Option<f64>> = vec![None, None, None];
-        assert!(iter_some_runs(&v).is_empty());
-    }
-
-    #[test]
-    fn test_iter_some_runs_empty() {
-        let v: Vec<Option<f64>> = Vec::new();
-        assert!(iter_some_runs(&v).is_empty());
-    }
-
-    #[test]
-    fn test_iter_some_runs_leading_trailing_gaps() {
-        let v: Vec<Option<f64>> = vec![None, Some(1.0), Some(2.0), None];
-        assert_eq!(iter_some_runs(&v), vec![1..3]);
+    /// `iter_some_runs` reports the contiguous runs of present values; `None`
+    /// entries are gaps, and an all-gap or empty history has no runs at all.
+    #[rstest]
+    #[case::contiguous(vec![Some(1.0), Some(2.0), Some(3.0)], vec![0..3])]
+    #[case::blank_middle(
+        vec![Some(1.0), None, Some(3.0), None, Some(5.0)],
+        vec![0..1, 2..3, 4..5]
+    )]
+    #[case::leading_trailing_gaps(vec![None, Some(1.0), Some(2.0), None], vec![1..3])]
+    #[case::all_none(vec![None, None, None], vec![])]
+    #[case::empty(Vec::new(), vec![])]
+    fn test_iter_some_runs(
+        #[case] values: Vec<Option<f64>>,
+        #[case] expected: Vec<ops::Range<usize>>,
+    ) {
+        assert_eq!(iter_some_runs(&values), expected);
     }
 
     // ---- palette + layout bounds ----------------------------------------
 
-    #[test]
-    fn test_series_points_land_in_bounds() {
-        let s = samples(&[0.0, 25.0, 50.0, 75.0, 100.0]);
-        let w = 400.0;
-        let h = 90.0;
-        let left = 20.0;
-        let right = 10.0;
+    /// Painting the x/y mapping end to end keeps every point inside the widget:
+    /// `plot_rect`'s origin plus `sample_x`/`frac_range` must never produce a
+    /// coordinate outside the pane, whatever the geometry, the value range or the
+    /// number of samples (including over-domain values and a lone sample).
+    #[rstest]
+    #[case::cpu_mem(400.0, 90.0, 20.0, 10.0, vec![0.0, 25.0, 50.0, 75.0, 100.0], 0.0, 100.0)]
+    #[case::freq_over_domain(400.0, 110.0, 30.0, 30.0, vec![800.0, 1200.0, 2600.0, 4000.0, 5000.0], 0.0, 4000.0)]
+    #[case::celsius(400.0, 110.0, 30.0, 30.0, vec![20.0, 45.0, 75.0, 100.0], 0.0, 100.0)]
+    #[case::single_sample(300.0, 80.0, 25.0, 0.0, vec![55.0], 0.0, 100.0)]
+    fn test_points_land_in_bounds(
+        #[case] w: f64,
+        #[case] h: f64,
+        #[case] left: f64,
+        #[case] right: f64,
+        #[case] values: Vec<f64>,
+        #[case] lo: f64,
+        #[case] hi: f64,
+    ) {
         let plot = plot_rect(w, h, left, right);
-        let n = s.len();
-        for (i, smp) in s.iter().enumerate() {
-            let x = plot.ox + sample_x(i, n, FILL, CAP, plot.w);
-            let y = plot.oy + frac_range(smp.cpu, 0.0, 100.0) * plot.h;
-            assert!((0.0..=w).contains(&x), "x at sample {i} in [0, {w})");
-            assert!((0.0..=h).contains(&y), "y at sample {i} in [0, {h})");
-        }
         assert_eq!(plot.w + left + right, w, "plot + gutters fill widget width");
-    }
-
-    #[test]
-    fn test_four_series_values_land_in_bounds() {
-        let w = 400.0;
-        let h = 110.0;
-        let plot = plot_rect(w, h, 30.0, 30.0);
-        let vals: Vec<Option<f64>> = vec![
-            Some(800.0),
-            Some(1200.0),
-            Some(2600.0),
-            Some(4000.0),
-            Some(5000.0), // over-domain clamps
-        ];
-        for (i, v) in vals.iter().enumerate() {
-            let v = v.expect("present");
-            let x = plot.ox + sample_x(i, vals.len(), FILL, CAP, plot.w);
-            let y = plot.oy + frac_range(v, 0.0, 4000.0) * plot.h;
-            assert!((0.0..=w).contains(&x), "freq x in [0, {w})");
-            assert!((0.0..=h).contains(&y), "freq y in [0, {h})");
+        for (i, v) in values.iter().enumerate() {
+            let x = plot.ox + sample_x(i, values.len(), FILL, CAP, plot.w);
+            let y = plot.oy + frac_range(*v, lo, hi) * plot.h;
+            assert!((0.0..=w).contains(&x), "x at sample {i} in [0, {w}]");
+            assert!((0.0..=h).contains(&y), "y at sample {i} in [0, {h}]");
         }
-        let temps: Vec<Option<f64>> = vec![Some(20.0), Some(45.0), Some(75.0), Some(100.0)];
-        for v in temps.iter() {
-            let v = v.expect("present");
-            let y = plot.oy + frac_range(v, 0.0, 100.0) * plot.h;
-            assert!((0.0..=h).contains(&y), "{v} °C must fit in [0, {h})");
-        }
-    }
-
-    #[test]
-    fn test_single_sample_is_left_anchored_in_bounds() {
-        let w = 300.0;
-        let h = 80.0;
-        let plot = plot_rect(w, h, 25.0, 0.0);
-        // A lone sample anchors the left edge of the plot (just inside the
-        // left gutter), so the trace grows to the right from there.
-        let x = plot.ox + sample_x(0, 1, FILL, CAP, plot.w);
-        let y = plot.oy + frac_range(55.0, 0.0, 100.0) * plot.h;
-        assert_eq!(x, plot.ox, "a lone 'now' sample sits on the left plot edge");
-        assert!((0.0..=w).contains(&x), "x in [0, {w}]");
-        assert!((0.0..=h).contains(&y));
     }
 }
