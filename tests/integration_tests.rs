@@ -108,13 +108,13 @@ mod tests {
         init_log();
         let mut m = SystemMetrics::with_cap(10);
         m.push_sample(None);
-        let last = m.history().pop().unwrap();
+        let last = m.history().last().cloned().unwrap();
         if let Some(mhz) = last.freq {
             assert!(mhz > 0.0, "recorded freq must be positive");
             assert!(mhz < 1_000_000.0, "freq must be a sane MHz value");
         }
         m.push_sample(None);
-        let last2 = m.history().pop().unwrap();
+        let last2 = m.history().last().cloned().unwrap();
         if let Some(mhz) = last2.freq {
             assert!(mhz > 0.0, "second sample's freq must be positive");
             assert!(mhz < 1_000_000.0, "second sample's freq must be sane");
@@ -129,7 +129,7 @@ mod tests {
         let mut m = SystemMetrics::with_cap(10);
 
         m.push_sample(None);
-        let last = m.history().pop().unwrap();
+        let last = m.history().last().cloned().unwrap();
         assert_eq!(last.gpu_use, None);
         assert_eq!(last.gpu_vram, None);
         assert_eq!(last.gpu_temp, None);
@@ -139,13 +139,13 @@ mod tests {
             vram_pct: 77.0,
             temp_c: 61.0,
         }));
-        let last = m.history().pop().unwrap();
+        let last = m.history().last().cloned().unwrap();
         assert_eq!(last.gpu_use, Some(42.0));
         assert_eq!(last.gpu_vram, Some(77.0));
         assert_eq!(last.gpu_temp, Some(61.0));
 
         m.push_sample(None);
-        let last = m.history().pop().unwrap();
+        let last = m.history().last().cloned().unwrap();
         assert_eq!(last.gpu_use, Some(42.0), "carry-over must hold 42.0");
         assert_eq!(last.gpu_vram, Some(77.0));
         assert_eq!(last.gpu_temp, Some(61.0));
@@ -157,7 +157,7 @@ mod tests {
         init_log();
         let mut m = SystemMetrics::with_cap(10);
         m.push_sample(None);
-        let first = m.history().pop().unwrap();
+        let first = m.history().last().cloned().unwrap();
         for d in &first.disks {
             if let Some(b) = d.read_bps {
                 assert!(b >= 0.0);
@@ -171,7 +171,7 @@ mod tests {
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
         m.push_sample(None);
-        let second = m.history().pop().unwrap();
+        let second = m.history().last().cloned().unwrap();
         assert_eq!(second.disks.len(), first.disks.len(), "same set of disks");
         for d in &second.disks {
             if let Some(b) = d.read_bps {

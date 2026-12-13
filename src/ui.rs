@@ -538,10 +538,14 @@ fn build_graph_pane(
     let st = state.clone();
     let header = label.clone();
     drawing.set_draw_func(move |da, cr: &gtk4::cairo::Context, w: i32, h: i32| {
-        let samples = st.borrow().metrics.history();
+        // Hold the state borrow for the whole closure: `samples` is a borrowed
+        // `&[Sample]` slice of the history (no clone), so it must not outlive
+        // the `Ref` guard.
+        let st_ref = st.borrow();
+        let samples = st_ref.metrics.history();
         let cfg = ChartConfig {
-            freq_max_mhz: st.borrow().freq_max_mhz,
-            mem_max_mb: st.borrow().mem_max_mb,
+            freq_max_mhz: st_ref.freq_max_mhz,
+            mem_max_mb: st_ref.mem_max_mb,
             // ~10 s to fill at the default 1.5 s refresh (7 samples), matching
             // `ChartConfig::default().fill`.
             fill: 7,
@@ -583,7 +587,7 @@ fn build_graph_pane(
             };
             header.set_text(&text);
         }
-        paint_usage_chart(cr, w as f64, h as f64, &samples, &cfg, pane, text_rgba);
+        paint_usage_chart(cr, w as f64, h as f64, samples, &cfg, pane, text_rgba);
     });
     box_v.append(&drawing);
 

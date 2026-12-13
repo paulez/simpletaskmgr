@@ -1,8 +1,6 @@
 //! System-wide usage samples (CPU, memory, frequency, temperature, GPU)
 //! and the rolling history the charts plot.
 
-use std::collections::VecDeque;
-
 use log::warn;
 
 use crate::cpu_status::{read_cpu0_freq_mhz, read_cpu_temp_c};
@@ -228,9 +226,10 @@ pub fn meminfo_total_mb(meminfo: &str) -> Option<f64> {
 ///
 /// Call `push_sample()` once per refresh; it appends one sample and keeps at
 /// most `MAX_HISTORY` of them, dropping the oldest. The UI reads `history()`
-/// each tick and redraws the graph.
+/// each tick as a borrowed `&[Sample]` slice — the history lives in one
+/// contiguous `Vec`, so drawing costs no history clones at all.
 pub struct SystemMetrics {
-    history: VecDeque<Sample>,
+    history: Vec<Sample>,
     cap: usize,
     stat_baseline: Option<StatBaseline>,
     disk: DiskStatus,
@@ -251,7 +250,7 @@ impl SystemMetrics {
     /// ([`MAX_HISTORY`](Self::MAX_HISTORY)).
     pub fn new() -> Self {
         Self {
-            history: VecDeque::new(),
+            history: Vec::new(),
             cap: Self::MAX_HISTORY,
             stat_baseline: None,
             disk: DiskStatus::new(),
@@ -261,16 +260,16 @@ impl SystemMetrics {
     /// Creates metrics with the given history cap (for tests).
     pub fn with_cap(cap: usize) -> Self {
         Self {
-            history: VecDeque::new(),
+            history: Vec::new(),
             cap,
             stat_baseline: None,
             disk: DiskStatus::new(),
         }
     }
 
-    /// The current history, oldest first.
-    pub fn history(&self) -> Vec<Sample> {
-        self.history.iter().cloned().collect()
+    /// The current history, oldest first, as a borrowed slice — no clone.
+    pub fn history(&self) -> &[Sample] {
+        &self.history
     }
 
     /// The current system CPU% / memory% / frequency / temperature, the
@@ -308,8 +307,9 @@ impl SystemMetrics {
         log::debug!("cpu used {cpu:.1}% (mem {mem:.1}%)");
         // Frequency and temperature are live reads; when a read fails the
         // previous value (if any) is carried forward so a momentary `sysfs`
-        // hiccup doesn't blank the series.
-        let prev = self.latest();
+        // hiccup doesn't blank the series. `prev` is a borrow of the last
+        // sample — no clone per tick.
+        let prev = self.history.last();
         let freq = match read_cpu0_freq_mhz() {
             Some(f) => Some(f),
             None => prev.as_ref().and_then(|s| s.freq),
@@ -329,7 +329,7 @@ impl SystemMetrics {
                 prev.as_ref().and_then(|s| s.gpu_temp),
             ),
         };
-        self.history.push_back(Sample {
+        self.history.push(Sample {
             cpu,
             mem,
             freq,
@@ -339,14 +339,9 @@ impl SystemMetrics {
             gpu_temp,
             disks,
         });
-        while self.history.len() > self.cap {
-            self.history.pop_front();
+        if self.history.len() > self.cap {
+            self.history.remove(0);
         }
-    }
-
-    /// The newest sample (if any).
-    fn latest(&self) -> Option<Sample> {
-        self.history.back().cloned()
     }
 
     fn sample_cpu(&mut self) -> Option<f64> {
