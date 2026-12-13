@@ -61,3 +61,22 @@ See the "deliberately NOT flagged" lists in
 `CpuTracker`/`IoTracker` blank-vs-zero divergence, the PID-reuse starttime
 guard, the `cell_label` parking scheme, the sort-kick no-op, and the
 chart domain/mapping choices are all documented design decisions.
+
+## Status (implemented)
+
+All tiers are done, each step committed individually as it passed the
+gate:
+
+- **Tier 1** — B1, B2, B3: done.
+- **Tier 2** — P1+P3 (history served as a borrowed `&[Sample]` slice,
+  carry-forward by reference: zero history clones per tick) and P2 (one
+  `/proc/meminfo` read per tick; `MemTotal` cached in `ProcessList`):
+  done.
+- **Tier 3** — S1, S2, S3, S6, S5: done.
+- **Tier 4** — P4: **throttled** (decision: `ROCSMI_FALLBACK_EVERY = 4`
+  fallback-needing ticks per `rocm-smi` spawn, first attempt always
+  allowed so startup detection is unaffected; carry-forward fills the
+  gaps). P5: done (temp read gated on `cpu_sensors_available`, passed
+  into `push_sample` like `gpu`/`mem`). **P6 deferred** (micro-opt; the
+  per-tick allocation hotspots it targeted are gone — revisit only if a
+  profile shows row updates dominating). B4/B5/B6/S4: done as one batch.
