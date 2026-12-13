@@ -178,9 +178,10 @@ pub fn run_with_timeout(
                 if std::time::Instant::now() >= deadline {
                     let _ = child.kill();
                     // Deliberately no `wait()` and no `reader.join()`: see
-                    // the function docs. `child` is dropped here (the zombie
-                    // is reaped by init once the kill takes), and the reader
-                    // thread detaches, exiting on EOF.
+                    // the function docs. `child` is dropped here; the killed
+                    // child's zombie stays a process-table entry until this
+                    // app exits (init reaps it then) — accepted deliberately,
+                    // see doc/CODE_REVIEW_BUGS.md (B4).
                     return Err(GpuRunError::TimedOut(timeout));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
@@ -312,13 +313,16 @@ fn read_temp_input(hwmon: &Path) -> Option<f64> {
     let Ok(rd) = std::fs::read_dir(hwmon) else {
         return None;
     };
-    rd.filter_map(Result::ok)
-        .filter(|e| {
-            e.file_name()
-                .to_str()
-                .is_some_and(|s| s.starts_with("temp") && s.ends_with("_input"))
-        })
-        .find_map(|e| read_sysfs_value(hwmon, e.file_name().to_str().unwrap()).map(to_c))
+    rd.filter_map(Result::ok).find_map(|e| {
+        // `to_string_lossy` keeps a non-UTF-8 directory entry from
+        // panicking; a mangled name simply won't match the pattern.
+        let file_name = e.file_name();
+        let name = file_name.to_string_lossy();
+        if !(name.starts_with("temp") && name.ends_with("_input")) {
+            return None;
+        }
+        read_sysfs_value(hwmon, &name).map(to_c)
+    })
 }
 
 /// Reads the representative GPU sample from the `amdgpu` `sysfs` interface

@@ -421,7 +421,10 @@ pub fn describe_failure(sig: Signal, pid: i32, cause: &std::io::Error) -> (Strin
     match cause.raw_os_error() {
         Some(code) if code == libc::EPERM => (
             format!("No permission to send {name} to pid {pid}"),
-            format!("The process is owned by another user, so the signal was rejected.\n\n{cause}"),
+            format!(
+                "The kernel refused the signal (errno EPERM) — most commonly \
+                 because the process is owned by another user.\n\n{cause}"
+            ),
         ),
         Some(code) if code == libc::ESRCH => (
             format!("Pid {pid} is no longer running"),
