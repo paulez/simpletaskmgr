@@ -110,7 +110,10 @@ impl ProcessList {
         debug!("Current UID: {}", current_uid);
 
         // Read once per refresh and reuse for every row's MEM% and birth time.
-        let mem_total_kb = read_mem_total_kb();
+        // A zero MemTotal (partial/unreadable /proc/meminfo) would make the
+        // MEM% division produce inf/NaN in release builds, so treat it as
+        // "unknown" and leave every MEM% cell blank.
+        let mem_total_kb = read_mem_total_kb().filter(|kb| *kb > 0);
         // `stat.starttime` is clock ticks *since boot*, so a birth time needs
         // the host's uptime and ticks-per-second (read once per refresh
         // alongside the MEM% total) plus a `now` reference taken once too.
