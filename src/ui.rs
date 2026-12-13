@@ -6,7 +6,7 @@ use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use crate::config::RefreshInterval;
-use crate::metrics::SystemMetrics;
+use crate::metrics::{Sample, SystemMetrics};
 use crate::process::ProcessItem;
 use crate::process_list::ProcessList;
 use crate::process_view::ProcessView;
@@ -567,6 +567,7 @@ fn build_graph_pane(
     drawing.add_css_class("graph-area");
     let st = state.clone();
     let header = label.clone();
+    let readout = pane_readout(pane);
     drawing.set_draw_func(move |da, cr: &gtk4::cairo::Context, w: i32, h: i32| {
         // Hold the state borrow for the whole closure: `samples` is a borrowed
         // `&[Sample]` slice of the history (no clone), so it must not outlive
@@ -594,21 +595,7 @@ fn build_graph_pane(
         // Keep the pane header in sync with the newest sample so the current
         // values are always readable even when a low/flat line is hard to see.
         if let Some(last) = samples.last() {
-            let text = match pane {
-                ChartPane::CpuMem => {
-                    crate::usage_graph::cpu_mem_readout(last.cpu, last.mem, cfg.mem_max_mb)
-                }
-                ChartPane::FreqTemp => crate::usage_graph::freq_temp_readout(last.freq, last.temp),
-                ChartPane::GpuUseVram => {
-                    crate::usage_graph::gpu_use_vram_readout(last.gpu_use, last.gpu_vram)
-                }
-                ChartPane::GpuTemp => crate::usage_graph::gpu_temp_readout(last.gpu_temp),
-                ChartPane::DiskThroughput => {
-                    crate::usage_graph::disk_throughput_readout(&last.disks)
-                }
-                ChartPane::DiskUtil => crate::usage_graph::disk_util_readout(&last.disks),
-            };
-            header.set_text(&text);
+            header.set_text(&readout(last, &cfg));
         }
         paint_usage_chart(cr, w as f64, h as f64, samples, &cfg, pane, text_rgba);
     });
@@ -634,23 +621,53 @@ fn cpu_graph_row_panes(cpu_sensors_available: bool) -> Vec<(&'static str, ChartP
     panes
 }
 
-/// Builds the CPU / Mem usage-graph row — a horizontal strip of panes
-/// (each pane: a centered title label above a [`gtk4::DrawingArea`]),
-/// separated by GTK default vertical `Separator`s. The left pane draws the
-/// CPU + memory utilization series (percent); the right pane — when the
-/// sensors exist, see [`cpu_graph_row_panes`] — draws the CPU frequency +
-/// temperature series (MHz / °C), each on its own dedicated axis. All panes
-/// read the same rolling history and are redrawn in lockstep on every
-/// refresh.
-fn build_cpu_graph_row(state: &Rc<RefCell<State>>) -> (gtk4::Box, Vec<gtk4::DrawingArea>) {
+/// The live readout for a pane's header label: the newest sample rendered as
+/// the pane's compact current-values string (`Cpu 4.5% · Mem 14.2 GB`, …).
+/// Resolved once per pane at build time, so the draw func pays no per-frame
+/// `match`.
+fn pane_readout(pane: ChartPane) -> fn(&Sample, &ChartConfig) -> String {
+    match pane {
+        ChartPane::CpuMem => {
+            |s: &Sample, cfg| crate::usage_graph::cpu_mem_readout(s.cpu, s.mem, cfg.mem_max_mb)
+        }
+        ChartPane::FreqTemp => |s, _| crate::usage_graph::freq_temp_readout(s.freq, s.temp),
+        ChartPane::GpuUseVram => {
+            |s, _| crate::usage_graph::gpu_use_vram_readout(s.gpu_use, s.gpu_vram)
+        }
+        ChartPane::GpuTemp => |s, _| crate::usage_graph::gpu_temp_readout(s.gpu_temp),
+        ChartPane::DiskThroughput => |s, _| crate::usage_graph::disk_throughput_readout(&s.disks),
+        ChartPane::DiskUtil => |s, _| crate::usage_graph::disk_util_readout(&s.disks),
+    }
+}
+
+/// The GPU tab's panes: GPU use + VRAM (two 0–100% series) and the edge
+/// temperature (auto-scaled °C).
+const GPU_PANES: [(&str, ChartPane); 2] = [
+    ("GPU Use & VRAM", ChartPane::GpuUseVram),
+    ("GPU Temp", ChartPane::GpuTemp),
+];
+
+/// The Disk I/O tab's panes: per-disk read+write throughput on one shared
+/// bytes/s axis, and the busiest disk's utilization (0–100%).
+const DISK_PANES: [(&str, ChartPane); 2] = [
+    ("Disk Throughput", ChartPane::DiskThroughput),
+    ("Disk Utilization", ChartPane::DiskUtil),
+];
+
+/// Builds one horizontal graph tab: a pane per `(title, pane)` pair, each a
+/// centered title label above a [`gtk4::DrawingArea`], separated by GTK
+/// vertical `Separator`s. All panes read the same rolling history and are
+/// redrawn in lockstep on every refresh; the title label doubles as the
+/// pane's live readout header (see [`pane_readout`]).
+fn build_graph_row(
+    state: &Rc<RefCell<State>>,
+    panes: &[(&'static str, ChartPane)],
+) -> (gtk4::Box, Vec<gtk4::DrawingArea>) {
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
     row.set_hexpand(true);
 
     let mut areas = Vec::new();
-    for (i, (title, pane)) in cpu_graph_row_panes(state.borrow().cpu_sensors_available)
-        .into_iter()
-        .enumerate()
-    {
+    for (i, &(title, pane)) in panes.iter().enumerate() {
         if i > 0 {
             row.append(&gtk4::Separator::new(gtk4::Orientation::Vertical));
         }
@@ -660,26 +677,6 @@ fn build_cpu_graph_row(state: &Rc<RefCell<State>>) -> (gtk4::Box, Vec<gtk4::Draw
     }
 
     (row, areas)
-}
-
-/// Builds the GPU usage-graph row, following the same two-pane layout as
-/// [`build_cpu_graph_row`] but for the GPU readings.
-/// rolling history as the CPU tab and are redrawn in the same tick so the
-/// data is always fresh when the user switches between the two tabs.
-fn build_gpu_graph_row(state: &Rc<RefCell<State>>) -> (gtk4::Box, Vec<gtk4::DrawingArea>) {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    row.set_hexpand(true);
-
-    let (pane_l, left) = build_graph_pane(state, "GPU Use & VRAM", ChartPane::GpuUseVram);
-    row.append(&pane_l);
-
-    let sep = gtk4::Separator::new(gtk4::Orientation::Vertical);
-    row.append(&sep);
-
-    let (pane_r, right) = build_graph_pane(state, "GPU Temp", ChartPane::GpuTemp);
-    row.append(&pane_r);
-
-    (row, vec![left, right])
 }
 
 /// Adds the GPU tab to an **already built** window the first time a GPU
@@ -713,35 +710,11 @@ pub fn ensure_gpu_tab(
         return false;
     }
     added.set(true);
-    let (gpu_row, gpu_areas) = build_gpu_graph_row(state);
+    let (gpu_row, gpu_areas) = build_graph_row(state, &GPU_PANES);
     stack.add_titled(&gpu_row, Some("gpu"), "GPU");
     graphs.borrow_mut().extend(gpu_areas);
     log::info!("GPU became readable: added the GPU tab to the open window");
     true
-}
-
-/// Builds the Disk I/O usage-graph row, following the same two-pane layout as
-/// [`build_cpu_graph_row`]. The left pane draws the physical disks' read +
-/// write throughput (two auto-scaled bytes/s series); the right pane draws the
-/// busiest disk's utilization (a single 0–100% series). Both read the same
-/// rolling history as the other tabs and are redrawn in the same tick, so the
-/// data is always fresh when the user switches tabs. Present on every host
-/// (no GPU-style availability gate) — a host with no physical disk simply
-/// paints a blank pane with a `"no disk"` header.
-fn build_disk_graph_row(state: &Rc<RefCell<State>>) -> (gtk4::Box, Vec<gtk4::DrawingArea>) {
-    let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    row.set_hexpand(true);
-
-    let (pane_l, left) = build_graph_pane(state, "Disk Throughput", ChartPane::DiskThroughput);
-    row.append(&pane_l);
-
-    let sep = gtk4::Separator::new(gtk4::Orientation::Vertical);
-    row.append(&sep);
-
-    let (pane_r, right) = build_graph_pane(state, "Disk Utilization", ChartPane::DiskUtil);
-    row.append(&pane_r);
-
-    (row, vec![left, right])
 }
 
 /// Builds the `Settings` button and its popover (show-all toggle, refresh
@@ -887,8 +860,9 @@ pub fn build_window(
     // detected (see `gpu_available`), and inserted into the live stack later
     // if a card only becomes readable mid-session (`ensure_gpu_tab`); the
     // other two are present on every host.
-    let (cpu_row, mut graph_areas) = build_cpu_graph_row(state);
-    let (disk_row, disk_areas) = build_disk_graph_row(state);
+    let cpu_panes = cpu_graph_row_panes(state.borrow().cpu_sensors_available);
+    let (cpu_row, mut graph_areas) = build_graph_row(state, &cpu_panes);
+    let (disk_row, disk_areas) = build_graph_row(state, &DISK_PANES);
     graph_areas.extend(disk_areas);
     let gpu_available = state.borrow().gpu_available;
 
@@ -899,7 +873,7 @@ pub fn build_window(
     stack.add_titled(&disk_row, Some("disk"), "Disk I/O");
     stack.set_visible_child_name("cpu");
     if gpu_available {
-        let (gpu_row, gpu_areas) = build_gpu_graph_row(state);
+        let (gpu_row, gpu_areas) = build_graph_row(state, &GPU_PANES);
         graph_areas.extend(gpu_areas);
         stack.add_titled(&gpu_row, Some("gpu"), "GPU");
     }
