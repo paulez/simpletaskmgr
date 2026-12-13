@@ -1,7 +1,9 @@
 # Test & Release Plan (1.0.0)
 
-Status: `1.0.0-rc.1` published (2026-10-24); `1.0.0` in progress —
-GUI scenarios (§2) passed a real-session pass on the main host. This document is the checklist
+Status: **`1.0.0` published** (2026-12-13): GitHub release (marked
+Latest) + crates.io; both release jobs green, AppImage smoke-tested in CI
+under headless Wayland. GUI scenarios (§2) passed a real-session pass on the
+main host. This document is the checklist
 walked before and during each step of the `1.0.0-beta.1` → `1.0.0-rc.1` →
 `1.0.0` ladder. It covers what is tested, how, and the exact release
 mechanics (the `release` workflow publishes from a tag — see the README's
@@ -15,7 +17,17 @@ mechanics (the `release` workflow publishes from a tag — see the README's
 | `1.0.0-beta.3` | crates.io only | no tag, no GitHub release |
 | `1.0.0-beta.4` | GitHub pre-release; **not on crates.io** | `publish-crate` failed: `linker 'cc' not found` — the job installed no compiler/pkg-config/GTK headers |
 | `1.0.0-rc.1` | **published**: GitHub pre-release + crates.io | both jobs green; artifact check below |
-| `1.0.0` | cutting now | §2 GUI pass done (main host); §5 Debian 13 VM check pending on published artifacts |
+| `1.0.0` | **published**: GitHub (Latest) + crates.io | 2026-12-13, both jobs green; §5 Debian 13 VM check pending on published artifacts |
+
+`1.0.0` artifact check so far:
+
+- CI `release` job: tag matches `Cargo.toml`, tarball + AppImage +
+  SHA256SUMS built on Debian 13, AppImage launches and draws a window
+  under headless `cage` (smoke test step green).
+- crates.io `max_stable_version = 1.0.0` — plain `cargo install
+  simpletaskmgr` now resolves the final version.
+- GitHub `v1.0.0` is a full release (not a pre-release), so it supersedes
+  the beta/rc pre-releases as "Latest".
 
 `1.0.0-rc.1` artifact check, from the published assets:
 
@@ -28,10 +40,11 @@ mechanics (the `release` workflow publishes from a tag — see the README's
 - The `.crate` on crates.io is byte-identical to the local `cargo package`
   output (same SHA-256), so what published is what the tree packages.
 
-**Outstanding for rc.1**: the clean Debian 13 (x86_64) VM check of section 5
-— the artifacts were verified on Fedora 44, not on the CI's Debian 13 target.
-The GUI scenarios of section 2 and the `1.0.0` feature list above still need
-a pass in a real session before the final release.
+**Outstanding for 1.0.0**: the clean Debian 13 (x86_64) VM check of section 5
+— the artifacts were verified on Fedora 44 and via the CI smoke test, not on
+a clean Debian 13 desktop. The §2 GUI scenarios passed a real-session pass
+on the main host; the section 5 checks remain to be done on the published
+artifacts.
 
 ## What 1.0.0 delivers over 0.1
 
