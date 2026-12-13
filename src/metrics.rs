@@ -67,7 +67,10 @@ pub struct StatBaseline {
 /// Field layout (space-separated, after the `cpu` label):
 /// user nice system idle iowait irq softirq steal guest guest_nice.
 /// `idle` here is fields 4 + 5 (idle + iowait), which is the conventional
-/// "not doing work" time for utilization math.
+/// "not doing work" time for utilization math. The kernel already includes
+/// `guest` in `user` and `guest_nice` in `nice`, so fields 8 and 9 are
+/// excluded from the total to avoid double-counting them (the same choice
+/// `top` makes).
 ///
 /// Returns `None` if the line can't be parsed as at least five fields.
 pub fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
@@ -80,7 +83,14 @@ pub fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
     let system: u64 = fields.next()?.parse().ok()?;
     let idle: u64 = fields.next()?.parse().ok()?;
     let iowait: u64 = fields.next()?.parse().ok()?;
-    let rest: u64 = fields.map(|f| f.parse::<u64>().unwrap_or(0)).sum();
+    // Remaining fields: irq softirq steal guest guest_nice (indices 0..=4).
+    // Skip the guest fields (indices 3 and 4): they are already counted in
+    // `user`/`nice`, so summing them would inflate the total twice.
+    let rest: u64 = fields
+        .enumerate()
+        .filter(|&(i, _)| i != 3 && i != 4)
+        .map(|(_, f)| f.parse::<u64>().unwrap_or(0))
+        .sum();
     let total = user
         .checked_add(nice)?
         .checked_add(system)?
@@ -396,11 +406,16 @@ mod tests {
     use rstest::rstest;
 
     /// `parse_cpu_line` sums the aggregate (non-idle + idle) fields of the
-    /// whole-system `cpu` line and rejects per-core (`cpu0`) or malformed lines.
+    /// whole-system `cpu` line, excluding the guest fields (already counted in
+    /// user/nice), and rejects per-core (`cpu0`) or malformed lines.
     #[rstest]
     #[case::aggregate(
         "cpu  100 200 300 400 500 600 700 800 900 0",
-        Some((4500, 900))
+        Some((3600, 900))
+    )]
+    #[case::guest_excluded_from_total(
+        "cpu  100 0 0 900 0 0 0 0 50 20",
+        Some((1000, 900))
     )]
     #[case::rejects_per_core("cpu0 1 2 3 4 5 6 7 8 9 0", None)]
     #[case::rejects_short("cpu 1 2 3", None)]
