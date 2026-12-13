@@ -106,11 +106,10 @@ impl CpuTracker {
     /// First sight of a pid (and a pid-reuse baseline reset) set both the
     /// key and the display to zero: a freshly-appearing process has no
     /// measured window yet, so it starts in the zero group and rises to its
-    /// true bucket within one or two refreshes. See
-    /// `doc/CPU_FIRST_SIGHT_BLANK_LINES.md` for why we intentionally do
-    /// **not** use `top`'s since-start average here (it sent fresh procs to
-    /// the top of the descending list and triggered whole-list widget
-    /// churn/blank rows in GTK's `SortListModel`).
+    /// true bucket within one or two refreshes. We intentionally do **not**
+    /// use `top`'s since-start average here: it sent fresh procs to the top
+    /// of the descending list and triggered whole-list widget
+    /// churn/blank rows in GTK's `SortListModel`.
     ///
     /// Expects a `stat` that was already read (and shared with the caller) so the
     /// `/proc` `stat` file is only opened once per refresh.
@@ -225,8 +224,7 @@ mod tests {
 
     /// `update_process_cpu` starts a freshly-seen pid at a zero key/percent
     /// (no measured window yet), then uses the per-interval delta, and gives
-    /// the same zero treatment on a baseline reset (PID reuse). See
-    /// `doc/CPU_FIRST_SIGHT_BLANK_LINES.md`.
+    /// the same zero treatment on a baseline reset (PID reuse).
     #[test]
     fn test_update_process_cpu_first_sight_and_reuse_zero() {
         let stat = procfs::process::Process::myself().unwrap().stat().unwrap();

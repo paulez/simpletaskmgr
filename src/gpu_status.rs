@@ -180,8 +180,8 @@ pub fn run_with_timeout(
                     // Deliberately no `wait()` and no `reader.join()`: see
                     // the function docs. `child` is dropped here; the killed
                     // child's zombie stays a process-table entry until this
-                    // app exits (init reaps it then) — accepted deliberately,
-                    // see doc/CODE_REVIEW_BUGS.md (B4).
+                    // app exits (init reaps it then) — accepted deliberately
+                    // (see the function docs).
                     return Err(GpuRunError::TimedOut(timeout));
                 }
                 std::thread::sleep(std::time::Duration::from_millis(20));
