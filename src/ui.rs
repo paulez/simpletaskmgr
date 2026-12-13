@@ -87,8 +87,8 @@ pub struct State {
     /// capacity constants pinned in [`chart_config`]. Built once instead of
     /// per draw so the pane draw funcs can't drift from the session config.
     pub chart_cfg: ChartConfig,
-    /// `true` when a GPU is present and readable through the GPU backends
-    /// (amdgpu sysfs, with `rocm-smi` as fallback). Probed once at startup;
+    /// `true` when a GPU is present and readable through the `amdgpu` sysfs
+    /// interface. Probed once at startup;
     /// while `false` it is re-probed on the [`GPU_REPROBE_EVERY_TICKS`]
     /// cadence, so a card that becomes readable *later* turns GPU sampling —
     /// and the UI's tab — on without a restart (see [`State::refresh_gpu`]).
@@ -174,10 +174,10 @@ impl State {
     /// tests point this at a temporary path so they never touch the real
     /// configuration file.
     ///
-    /// On a GPU host this probes the GPU backends once and samples them;
-    /// on a non-GPU host the probe degrades cleanly (the sysfs path is
-    /// unit-testable; only the `rocm-smi` fallback spawns an external
-    /// binary). The `/proc/[pid]` walk in `ProcessList::init()` is the
+    /// On a GPU host this probes the GPU sysfs interface once and samples
+    /// it; on a non-GPU host the probe degrades cleanly (the sysfs path is
+    /// unit-testable, with no subprocess involved). The `/proc/[pid]` walk
+    /// in `ProcessList::init()` is the
     /// other expensive live
     /// I/O call — both are exercised by integration tests, not unit tests
     /// (see `tests/integration_tests.rs`).
@@ -186,8 +186,7 @@ impl State {
         let mut process_list = ProcessList::init();
         process_list.set_show_all(settings.show_all);
         // One probe, one observation: `gpu_available` describes exactly the
-        // same read as `gpu`, so the two can never disagree and a
-        // subprocess-backed backend (rocm-smi) is spawned at most once here.
+        // same read as `gpu`, so the two can never disagree.
         let gpu = crate::gpu_status::read_gpu_card();
         let gpu_available = gpu.is_some();
         let cpu_sensors_available = crate::cpu_status::cpu_sensors_available();

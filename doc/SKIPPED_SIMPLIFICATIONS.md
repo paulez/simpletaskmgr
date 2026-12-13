@@ -19,25 +19,12 @@ The items below were considered and **not** applied. Each is real over-engineeri
 or duplication, but each also carries a real risk/reward trade the user should
 revisit deliberately rather than as a drive-by edit.
 
-## `gpu_status.rs` forward-compat number branch
+## `gpu_status.rs` forward-compat number branch — RESOLVED
 
-`read_number` accepts a `serde_json::Value` that is either a string
-(`"97"`) or a JSON number (`97`), and `test_parse_gpu_json_accepts_json_numbers`
-pins that behaviour. The `else { v.as_f64() }` branch is defensive coding
-for a `rocm-smi` format change that never actually happens — every real
-fixture in this file uses strings, and the doc comment on the function
-("All numbers are expected from `rocm-smi` as strings") is the only
-evidence the other form is even plausible.
-
-To collapse we would delete the number branch, its doc wording, and the
-test. Reward: one fewer `if let` in a hot path that runs once per sample
-tick. Risk: if `rocm-smi` ever does start emitting numbers, every reading
-silently degrades to `None` (and `gpu_available()` flips to `false`,
-hiding the tab). That is a *worse* failure than the current state.
-
-Revisit condition: when `rocm-smi` is observed to emit JSON numbers
-(verified by inspecting one real `--json` output on a host that emits
-them), or when the GPU tab is dropped as a feature.
+The whole `rocm-smi` fallback backend (JSON parser, bounded subprocess
+runner, throttle) was removed in favour of the `amdgpu` sysfs-only path
+(see `doc/CODE_SIZE_REDUCTION_PLAN.md`, step 0), which takes this item with
+it.
 
 ## `cpu_status.rs` label-based CPU-sensor fallback
 

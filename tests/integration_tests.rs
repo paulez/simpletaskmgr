@@ -448,8 +448,7 @@ mod tests {
     // live-walk contention)
     // ---------------------------------------------------------------------------
 
-    // The live `rocm-smi` smoke test — one spawn in the integration binary is
-    // safe (only one at a time), unlike in the parallel lib pool.
+    // The live GPU smoke test — reads the sysfs backend, no subprocess.
     #[test]
     fn test_read_gpu_card_sane_when_present() {
         init_log();

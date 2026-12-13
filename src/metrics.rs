@@ -30,8 +30,7 @@ pub struct Sample {
     /// when no CPU sensor is available.
     pub temp: Option<f64>,
     /// GPU utilization percent (0–100) read from the representative `card0`
-    /// (amdgpu sysfs, or `rocm-smi` as fallback), or `None` when no GPU is
-    /// available.
+    /// (amdgpu sysfs), or `None` when no GPU is available.
     pub gpu_use: Option<f64>,
     /// GPU VRAM allocation percent (0–100) read from the same source, or
     /// `None` when no GPU is available.

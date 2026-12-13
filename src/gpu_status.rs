@@ -1,32 +1,22 @@
 //! GPU status readouts: utilization, VRAM, and temperature.
 //!
-//! Two interchangeable backends provide the same three metrics for the
-//! representative (lowest-numbered AMD) card, consistent with core 0 being
-//! the representative CPU:
+//! The metrics for the representative (lowest-numbered AMD) card come from
+//! the `amdgpu` sysfs interface (`/sys/class/drm/cardN/device`) — plain
+//! stat files and a hwmon temperature probe, no subprocess at all.
+//! Consistent with core 0 being the representative CPU.
 //!
-//! - `rocm-smi --showuse --showmemuse --showtemp --json` — spawned with a
-//!   bounded wait and parsed from its JSON stdout (diagnostic warnings are
-//!   sent to stderr and intentionally ignored).
-//! - the `amdgpu` sysfs interface (`/sys/class/drm/cardN/device`) — plain
-//!   stat files and a hwmon temperature probe, no subprocess at all.
-//!
-//! [`read_gpu_card`] prefers the sysfs backend (instant, no subprocess) and
-//! falls back to `rocm-smi` (bounded spawn, JSON parse) when the `amdgpu`
-//! sysfs attributes are unavailable. Every read degrades gracefully to
-//! `None` on a host without a readable AMD GPU, so the UI can hide its tab
-//! and the sampler can carry the previous reading forward.
+//! Every read degrades gracefully to `None` on a host without a readable
+//! AMD GPU, so the UI can hide its tab and the sampler can carry the
+//! previous reading forward.
 
 use std::path::{Path, PathBuf};
-
-use log::{debug, warn};
 
 /// A single GPU card's status reading. `use_pct` and `vram_pct` are 0–100
 /// percentages; `temp_c` is the edge-sensor temperature in °C.
 ///
-/// Fields map one-to-one across backends: `use_pct` ↔ `rocm-smi`
-/// "GPU use (%)" / sysfs `gpu_busy_percent`; `vram_pct` ↔ "GPU Memory
-/// Allocated (VRAM%)" / `mem_info_vram_used` ÷ `mem_info_vram_total`;
-/// `temp_c` ↔ "Temperature (Sensor edge) (C)" / hwmon `temp1_input`.
+/// Fields map to sysfs sources: `use_pct` ↔ `gpu_busy_percent`; `vram_pct`
+/// ↔ `mem_info_vram_used` ÷ `mem_info_vram_total`; `temp_c` ↔ hwmon
+/// `temp1_input`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct GpuSample {
     /// GPU utilization percent (0–100).
@@ -35,166 +25,6 @@ pub struct GpuSample {
     pub vram_pct: f64,
     /// GPU edge temperature in °C.
     pub temp_c: f64,
-}
-
-/// The `rocm-smi` JSON key we require: the first GPU card. A system with
-/// multiple cards exposes `card0`, `card1`, …; we report `card0` as the
-/// representative, consistent with the core-0 CPU convention.
-pub const CARD_KEY: &str = "card0";
-
-/// The `GPU use (%)` field name exactly as emitted by `rocm-smi --json`.
-/// Kept as a constant so a rename in the tool is a single-line fix.
-const FIELD_USE: &str = "GPU use (%)";
-/// The `GPU Memory Allocated (VRAM%)` field name.
-const FIELD_VRAM: &str = "GPU Memory Allocated (VRAM%)";
-/// The edge-sensor temperature field name.
-const FIELD_TEMP_EDGE: &str = "Temperature (Sensor edge) (C)";
-
-/// Parses one card's section of the `rocm-smi --showuse --showmemuse
-/// --showtemp --json` document into a [`GpuSample`].
-///
-/// The input is the *raw* JSON document (the outer object keyed by
-/// `card0`/`card1`/…). Returns `None` when the document is not valid JSON,
-/// the requested `card` is absent, or any of the required fields is missing
-/// or unparseable. All numbers are expected from `rocm-smi` as *strings*
-/// (e.g. `"97"`), but a real number is also accepted so future changes that
-/// drop the quote do not silently break us.
-///
-/// Pure: no I/O, so it is easy to test against fixed fixtures.
-pub fn parse_gpu_json(doc: &str, card: &str) -> Option<GpuSample> {
-    let root: serde_json::Value = serde_json::from_str(doc).ok()?;
-    let card_obj = root.get(card)?;
-    let use_pct = read_number(card_obj, FIELD_USE)?;
-    let vram_pct = read_number(card_obj, FIELD_VRAM)?;
-    let temp_c = read_number(card_obj, FIELD_TEMP_EDGE)?;
-    Some(GpuSample {
-        use_pct,
-        vram_pct,
-        temp_c,
-    })
-}
-
-/// Reads a single numeric field from a JSON object. `rocm-smi` emits numbers
-/// as strings (`"97"`); we accept both strings and JSON numbers so a format
-/// change is tolerated. Returns `None` when the field is missing, `"N/A"`,
-/// or non-numeric.
-fn read_number(obj: &serde_json::Value, key: &str) -> Option<f64> {
-    let v = obj.get(key)?;
-    if let Some(s) = v.as_str() {
-        s.trim().parse::<f64>().ok()
-    } else {
-        v.as_f64()
-    }
-}
-
-/// Bounded wait for a `rocm-smi` answer. The spawn runs on the GTK main
-/// loop every sampling tick, so a wedged `rocm-smi` (driver faults happen;
-/// the process can block in the kernel) must not be able to freeze the UI.
-const ROCMSMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
-
-/// How many fallback-needing ticks pass between `rocm-smi` spawns on hosts
-/// where the sysfs backend lacks the needed attributes.
-///
-/// The fallback spawns a subprocess whose full runtime blocks the GTK main
-/// loop (bounded by [`ROCMSMI_TIMEOUT`]); spawning it on *every* tick would
-/// stutter on exactly the hosts that need it. Throttling to one spawn per
-/// this many ticks keeps the GPU series fresh enough (the carry-forward in
-/// `SystemMetrics::push_sample` fills the gaps) without freezing the loop.
-/// The first fallback-needing tick always spawns, so startup detection is
-/// unaffected.
-pub const ROCMSMI_FALLBACK_EVERY: u64 = 4;
-
-/// How many ticks have needed the `rocm-smi` fallback so far (the sysfs
-/// backend failed). Monotonic for the session; only the GTK main thread
-/// touches it in practice, and the atomic keeps the accounting well-defined
-/// regardless.
-static ROCMSMI_FALLBACK_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-/// Whether the `attempt`th fallback-needing tick may spawn `rocm-smi`
-/// (see [`ROCMSMI_FALLBACK_EVERY`]). Pure, so the cadence is unit-tested.
-fn rocm_fallback_due(attempt: u64) -> bool {
-    attempt == 1 || attempt.is_multiple_of(ROCMSMI_FALLBACK_EVERY)
-}
-
-/// The failure modes of [`run_with_timeout`].
-pub enum GpuRunError {
-    /// `rocm-smi` could not be spawned (usually: not on `PATH`).
-    Spawn(std::io::Error),
-    /// `rocm-smi` exited non-zero, with this code.
-    ExitCode(i32),
-    /// `rocm-smi` did not finish within the deadline (it was killed).
-    TimedOut(std::time::Duration),
-}
-
-impl std::fmt::Debug for GpuRunError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            GpuRunError::Spawn(e) => f.debug_tuple("Spawn").field(e).finish(),
-            GpuRunError::ExitCode(c) => f.debug_tuple("ExitCode").field(c).finish(),
-            GpuRunError::TimedOut(d) => f.debug_tuple("TimedOut").field(d).finish(),
-        }
-    }
-}
-
-/// Runs a subprocess and returns its stdout, bounded by a wall-clock deadline.
-///
-/// The child's standard output is drained by a small reader thread (so a
-/// chatty child cannot fill the pipe buffer and hang), and the caller polls
-/// `try_wait()` until `timeout` elapses. If the child does not finish in time
-/// it is killed and the call returns [`GpuRunError::TimedOut`]. The caller is
-/// on the GTK main loop, so nothing in this path may block indefinitely: on
-/// timeout we deliberately do not `wait()` (against a D-state child a kill
-/// may not take — and `wait()` would hang — which is exactly the bug this
-/// exists to prevent) and we do not join the reader thread (its read ends
-/// with EOF when the child's pipe finally closes, after which the thread
-/// exits on its own).
-///
-/// Standard error is discarded (the tool's diagnostics are warnings; the JSON
-/// we need comes on stdout).
-pub fn run_with_timeout(
-    cmd: &mut std::process::Command,
-    timeout: std::time::Duration,
-) -> Result<Vec<u8>, GpuRunError> {
-    let mut child = cmd
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(GpuRunError::Spawn)?;
-    let mut pipe = child
-        .stdout
-        .take()
-        .expect("stdout was set to Stdio::piped() above");
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = std::io::Read::read_to_end(&mut pipe, &mut buf);
-        buf
-    });
-
-    let deadline = std::time::Instant::now() + timeout;
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) => {
-                if std::time::Instant::now() >= deadline {
-                    let _ = child.kill();
-                    // Deliberately no `wait()` and no `reader.join()`: see
-                    // the function docs. `child` is dropped here; the killed
-                    // child's zombie stays a process-table entry until this
-                    // app exits (init reaps it then) — accepted deliberately
-                    // (see the function docs).
-                    return Err(GpuRunError::TimedOut(timeout));
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
-            Err(e) => return Err(GpuRunError::Spawn(e)),
-        }
-    };
-
-    let stdout = reader.join().unwrap_or_default();
-    if !status.success() {
-        return Err(GpuRunError::ExitCode(status.code().unwrap_or(-1)));
-    }
-    Ok(stdout)
 }
 
 /// Reads GPU status from the `amdgpu` `sysfs` interface (no subprocess):
@@ -207,7 +37,7 @@ pub fn run_with_timeout(
 /// (`card1`/`card2`/…) is found and reported. Returns `None` when the `drm`
 /// class is unavailable or no card reads completely (see `read_sysfs_card`
 /// for the all-or-nothing policy).
-pub fn read_gpu_sysfs() -> Option<GpuSample> {
+pub fn read_gpu_card() -> Option<GpuSample> {
     read_sysfs_drm(Path::new("/sys/class/drm"))
 }
 
@@ -244,8 +74,8 @@ fn read_sysfs_drm(drm_root: &Path) -> Option<GpuSample> {
 /// Reads one complete sample from a single `cardN/device` directory.
 ///
 /// All three metrics are required: a failed read must not be confused with
-/// a real `0%` reading (the same policy as the `rocm-smi` parser), so a card
-/// missing any one of the values yields `None` rather than a partial sample.
+/// a real `0%` reading, so a card missing any one of the values yields
+/// `None` rather than a partial sample.
 fn read_sysfs_card(device: &Path) -> Option<GpuSample> {
     let use_pct = read_sysfs_value(device, "gpu_busy_percent")?;
     let vram_used = read_sysfs_value(device, "mem_info_vram_used")?;
@@ -325,73 +155,10 @@ fn read_temp_input(hwmon: &Path) -> Option<f64> {
     })
 }
 
-/// Reads the representative GPU sample from the `amdgpu` `sysfs` interface
-/// by default — instant, no subprocess. If those attributes are
-/// unavailable (driver without them, attributes masked, …), falls back to
-/// the `rocm-smi` backend (utilization, VRAM, and edge temperature),
-/// throttled to [`ROCMSMI_FALLBACK_EVERY`] ticks per spawn so a host that
-/// needs the fallback doesn't block the main loop every tick. Returns
-/// `None` on hosts without a readable AMD GPU — a normal, expected
-/// condition. Used both by the per-sample `push_sample` and by the startup
-/// probe.
-pub fn read_gpu_card() -> Option<GpuSample> {
-    match read_gpu_sysfs() {
-        Some(s) => Some(s),
-        None => {
-            // Throttled subprocess fallback (see `ROCMSMI_FALLBACK_EVERY`).
-            let attempt =
-                ROCMSMI_FALLBACK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-            if rocm_fallback_due(attempt) {
-                read_rocm_smi()
-            } else {
-                None
-            }
-        }
-    }
-}
-
-/// The `rocm-smi` backend: spawns `rocm-smi` under the bounded wait, parses
-/// its JSON. Returns `None` when it is missing, exits non-zero, times out
-/// (it is killed), or produces a document we cannot parse.
-fn read_rocm_smi() -> Option<GpuSample> {
-    let mut rocm = std::process::Command::new("rocm-smi");
-    rocm.args(["--showuse", "--showmemuse", "--showtemp", "--json"]);
-    let stdout = match run_with_timeout(&mut rocm, ROCMSMI_TIMEOUT) {
-        Ok(out) => out,
-        Err(GpuRunError::Spawn(e)) => {
-            // rocm-smi not on PATH is the common case on non-AMD hosts.
-            debug!("Can't run rocm-smi: {e:?}");
-            return None;
-        }
-        Err(GpuRunError::ExitCode(code)) => {
-            debug!("rocm-smi exited with code {code}");
-            return None;
-        }
-        Err(GpuRunError::TimedOut(timeout)) => {
-            warn!("rocm-smi did not finish within {timeout:?} — killed it; skipping this sample");
-            return None;
-        }
-    };
-    let stdout = String::from_utf8_lossy(&stdout);
-    match parse_gpu_json(&stdout, CARD_KEY) {
-        Some(s) => {
-            debug!(
-                "GPU use {0:.0}% vram {1:.0}% temp {2:.1} C (rocm-smi)",
-                s.use_pct, s.vram_pct, s.temp_c
-            );
-            Some(s)
-        }
-        None => {
-            warn!("rocm-smi produced a document without card0 or the required fields");
-            None
-        }
-    }
-}
-
-/// Whether a GPU is available *for us to sample* — i.e. at least one backend
-/// (`amdgpu` sysfs by default, `rocm-smi` as fallback) reports a readable card.
-/// Called exactly once at startup by the UI: when `false` the UI hides the
-/// GPU tab and the sampler skips the per-tick reads entirely.
+/// Whether a GPU is available *for us to sample* — i.e. the `amdgpu` sysfs
+/// interface reports a readable card. Called exactly once at startup by the
+/// UI: when `false` the UI hides the GPU tab and the sampler skips the
+/// per-tick reads entirely.
 ///
 /// This is the same read path as [`read_gpu_card`]; the name is what the UI
 /// reads, the helper is what the sampler reads — both mean "the read we need
@@ -403,139 +170,6 @@ pub fn gpu_available() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
-
-    // ---- rocm-smi fallback throttle -------------------------------------------
-
-    /// The fallback spawns on the first fallback-needing tick (startup
-    /// detection) and then only every `ROCMSMI_FALLBACK_EVERY` ticks.
-    #[test]
-    fn test_rocm_fallback_throttle_cadence() {
-        assert!(rocm_fallback_due(1), "first attempt always spawns");
-        assert!(!rocm_fallback_due(2));
-        assert!(!rocm_fallback_due(3));
-        assert!(rocm_fallback_due(4), "every 4th attempt spawns");
-        assert!(!rocm_fallback_due(5));
-        assert!(rocm_fallback_due(8));
-        assert!(rocm_fallback_due(ROCMSMI_FALLBACK_EVERY * 20));
-    }
-
-    // ---- Bounded subprocess --------------------------------------------------
-
-    /// A child that finishes in time passes its stdout through unchanged.
-    #[test]
-    fn test_run_with_timeout_success() {
-        let mut echo = std::process::Command::new("echo");
-        echo.arg("hello-world");
-        let out = run_with_timeout(&mut echo, Duration::from_secs(2))
-            .expect("echo must finish within the deadline");
-        assert_eq!(String::from_utf8_lossy(&out), "hello-world\n");
-    }
-
-    /// A non-zero exit is reported with its code (stdout is discarded).
-    #[test]
-    fn test_run_with_timeout_nonzero_exit() {
-        let mut false_cmd = std::process::Command::new("false");
-        let err = run_with_timeout(&mut false_cmd, Duration::from_secs(2))
-            .expect_err("`false` must be reported as a failure, not a hang");
-        assert!(
-            matches!(err, GpuRunError::ExitCode(1)),
-            "expected ExitCode(1), got {err:?}"
-        );
-    }
-
-    /// A child that cannot finish in time is killed and reported — and the
-    /// call returns promptly, which is the whole point (the caller is the
-    /// GTK main loop).
-    #[test]
-    fn test_run_with_timeout_times_out_bounded() {
-        let started = Instant::now();
-        let mut sleep_cmd = std::process::Command::new("sleep");
-        sleep_cmd.arg("30");
-        let err = run_with_timeout(&mut sleep_cmd, Duration::from_millis(300))
-            .expect_err("`sleep 30` must not finish in 300 ms");
-        let elapsed = started.elapsed();
-        assert!(
-            matches!(err, GpuRunError::TimedOut(_)),
-            "expected TimedOut, got {err:?}"
-        );
-        assert!(
-            elapsed < Duration::from_secs(3),
-            "the timed-out call returned after {elapsed:?}"
-        );
-    }
-
-    // ---- Pure parser --------------------------------------------------
-
-    /// A representative `rocm-smi --json` document: card0 with numbers as
-    /// strings. Parses to the expected (use, vram, temp) triple.
-    #[test]
-    fn test_parse_gpu_json_valid() {
-        let doc = r#"{"card0": {"GPU use (%)": "42", "GPU Memory Allocated (VRAM%)": "77", "Temperature (Sensor edge) (C)": "61.0"}}"#;
-        assert_eq!(
-            parse_gpu_json(doc, "card0"),
-            Some(GpuSample {
-                use_pct: 42.0,
-                vram_pct: 77.0,
-                temp_c: 61.0,
-            })
-        );
-    }
-
-    /// `rocm-smi` may emit numbers either as strings or as JSON numbers; both
-    /// parse. The string form is what we see today.
-    #[test]
-    fn test_parse_gpu_json_accepts_json_numbers() {
-        let doc = r#"{"card0": {"GPU use (%)": 12, "GPU Memory Allocated (VRAM%)": 33, "Temperature (Sensor edge) (C)": 44.5}}"#;
-        assert_eq!(
-            parse_gpu_json(doc, "card0"),
-            Some(GpuSample {
-                use_pct: 12.0,
-                vram_pct: 33.0,
-                temp_c: 44.5,
-            })
-        );
-    }
-
-    /// Missing card → `None`. The caller is expected to try the next card if
-    /// it wants to (we do not — we only report `card0`).
-    #[test]
-    fn test_parse_gpu_json_missing_card() {
-        let doc = r#"{"card1": {"GPU use (%)": "42"}}"#;
-        assert_eq!(parse_gpu_json(doc, "card0"), None);
-    }
-
-    /// Missing a required field → `None`, not zero. A `use` reading that
-    /// failed to parse must not be confused with a real `0%` reading.
-    #[rstest::rstest]
-    #[case::missing_use(r#"{"card0": {"GPU Memory Allocated (VRAM%)": "97", "Temperature (Sensor edge) (C)": "70.0"}}"#)]
-    #[case::missing_vram(
-        r#"{"card0": {"GPU use (%)": "0", "Temperature (Sensor edge) (C)": "70.0"}}"#
-    )]
-    #[case::missing_temp(
-        r#"{"card0": {"GPU use (%)": "0", "GPU Memory Allocated (VRAM%)": "97"}}"#
-    )]
-    #[case::empty_card(r#"{"card0": {}}"#)]
-    fn test_parse_gpu_json_missing_field(#[case] doc: &str) {
-        assert_eq!(parse_gpu_json(doc, "card0"), None);
-    }
-
-    /// `rocm-smi` emits `"N/A"` for values that cannot be measured. The
-    /// parser must reject any non-numeric field rather than coercing it to 0.
-    #[test]
-    fn test_parse_gpu_json_rejects_na() {
-        let doc = r#"{"card0": {"GPU use (%)": "N/A", "GPU Memory Allocated (VRAM%)": "97", "Temperature (Sensor edge) (C)": "70.0"}}"#;
-        assert_eq!(parse_gpu_json(doc, "card0"), None);
-    }
-
-    /// Garbage (non-JSON) input → `None`. `rocm-smi` is supposed to emit JSON
-    /// on `--json`, but the parser must survive a format regression without a
-    /// panic.
-    #[test]
-    fn test_parse_gpu_json_rejects_non_json() {
-        assert_eq!(parse_gpu_json("not json", "card0"), None);
-        assert_eq!(parse_gpu_json("", "card0"), None);
-    }
 
     // ---- sysfs backend --------------------------------------------------
 

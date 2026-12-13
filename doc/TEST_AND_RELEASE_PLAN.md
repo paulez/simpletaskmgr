@@ -146,7 +146,7 @@ sha256sum -c SHA256SUMS
   line, state, threads, nice, memory, started, uptime) renders.
 - One **Terminate** click against a `sleep 300` process works end-to-end,
   and a failed one (root-owned target) pops the error dialog.
-- No GPU tab is shown on a machine without `rocm-smi` (correct hiding),
+- No GPU tab is shown on a machine without an AMD GPU (correct hiding),
   and the rest of the app is unaffected.
 
 Before the prerelease is published, the same artifact can be produced

@@ -1002,7 +1002,7 @@ fn test_detail_pane_ellipsizes_long_command_tokens() {
 /// A1 (duplicate activation): SimpleTaskMgr is a single-instance
 /// `GApplication`, so a second launch from the CLI is forwarded to the
 /// running process and fires `WindowRef::activate` again. That must not
-/// build a second state (a second refresh timer, second `rocm-smi` spawns
+/// build a second state (a second refresh timer
 /// and a second settings writer) — the existing window stays in place.
 #[test]
 fn test_activate_duplicate_launch_presents_existing_window() {

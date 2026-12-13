@@ -26,7 +26,7 @@ external dependencies at runtime.
 - **Disk tab** — per-disk read/write throughput and utilization, read from
   `/proc/diskstats` (no `iostat` needed).
 - **GPU tab** — AMD GPU utilization, VRAM and temperature via the `amdgpu`
-  sysfs interface (`rocm-smi` as fallback). Hidden when no GPU is present.
+  sysfs interface. Hidden when no GPU is present.
 - **Show all / current user only** — toggle the process filter.
 - **Persistent settings** — filter and refresh interval are saved across
   restarts.
@@ -37,8 +37,7 @@ external dependencies at runtime.
 - Rust 1.75+
 - GTK 4.18+ with development headers
   (`libgtk-4-dev`, `libglib2.0-dev`, `libpango1.0-dev`, `libcairo2-dev` on Debian/Ubuntu)
-- Optional, for the GPU tab: an AMD GPU on the `amdgpu` driver, or
-  `rocm-smi` on `PATH`
+- Optional, for the GPU tab: an AMD GPU on the `amdgpu` driver
 
 ## Building and running
 
