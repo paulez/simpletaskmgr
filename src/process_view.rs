@@ -943,12 +943,15 @@ pub struct ProcessView {
 impl ProcessView {
     /// (title, row property, fixed width, stretch, sort column) for each view
     /// column — PID, Name, User, CPU%, MEM%, Disk R/W (spec V1). Name absorbs
-    /// the remaining width; the rest stay fixed so `top`-like numbers never
-    /// wobble (spec C3). The User column is hidden while the list shows only
-    /// the current user's processes (every row would carry the same name) —
-    /// see [`ProcessView::set_user_column_visible`].
+    /// the remaining width; PID carries a negative width so GTK sizes it to
+    /// its content (7-digit PIDs no longer ellipsize under a fixed 70 px);
+    /// the rest stay fixed so `top`-like numbers never wobble. The User
+    /// column is hidden while the list shows only the current user's
+    /// processes (every row would carry the same name) — see
+    /// [`ProcessView::set_user_column_visible`].
     const COLUMNS: [(&str, &str, i32, bool, SortColumn); 7] = [
-        ("PID", "pid", 70, false, SortColumn::Pid),
+        // PID width -1: let GTK size the column to its content.
+        ("PID", "pid", -1, false, SortColumn::Pid),
         ("Name", "name", -1, true, SortColumn::Name),
         ("User", "user", 80, false, SortColumn::User),
         ("CPU%", "cpu", 70, false, SortColumn::CpuPercent),
@@ -1004,7 +1007,7 @@ impl ProcessView {
             let col = gtk4::ColumnViewColumn::new(Some(title), Some(cell_factory(prop)));
             if stretch {
                 col.set_expand(true);
-            } else {
+            } else if width >= 0 {
                 col.set_fixed_width(width);
             }
             col.set_resizable(true);
