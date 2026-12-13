@@ -15,18 +15,13 @@ fn rgb_to_f64(rgb: (u8, u8, u8)) -> (f64, f64, f64) {
     )
 }
 
-/// RGB triplet in `0–1` used to paint the legend text (series *labels*).
-/// Callers pass the theme's foreground colour so the label reads on both
-/// light and dark themes; a fixed neutral `(0.5, 0.5, 0.5)` is a reasonable
-/// fallback where no widget is available.
+/// RGB triplet in `0–1` (cairo convention), used for legend text; callers pass
+/// the theme foreground so labels read on light and dark themes.
 pub type Rgba = (f64, f64, f64);
 
-/// Fixed colour palette (0–255 RGB) that every series in the window draws
-/// from — the CPU, memory, frequency, temperature, GPU, and per-disk lines
-/// alike. Ordered so neighbours contrast (a green/blue/red/purple quartet
-/// first, then the cooler/odd hues). Every series' colour is
-/// [`palette_color`] of a fixed index, so the drawn line, its axis tick
-/// colour, and its legend swatch all agree by construction.
+/// Fixed 0–255 RGB palette every series draws from, ordered so neighbours
+/// contrast. All series colours come from [`palette_color`] of a fixed index,
+/// so line, axis tick, and legend swatch agree by construction.
 pub const PALETTE: [(u8, u8, u8); 8] = [
     (76, 175, 80),  // green
     (33, 150, 243), // blue
@@ -38,10 +33,8 @@ pub const PALETTE: [(u8, u8, u8); 8] = [
     (255, 87, 34),  // orange
 ];
 
-/// Conventional palette indices each named metric series uses, so a bare
-/// number at the use site reads as a word. These are the colours the
-/// pre-rework `CPU_RGB`/`MEM_RGB`/… constants carried.
-/// Green — system CPU%.
+/// Conventional palette indices per named metric series, so a bare number at
+/// the use site reads as a word. Green — system CPU%.
 pub const SERIES_CPU: usize = 0;
 /// Blue — memory used%.
 pub const SERIES_MEM: usize = 1;
@@ -50,66 +43,43 @@ pub const SERIES_TEMP: usize = 2;
 /// Purple — CPU frequency.
 pub const SERIES_FREQ: usize = 3;
 
-/// The colour of the `index`-th item in a per-disk pane (or a fixed
-/// `SERIES_*` index for the named metric series): [`PALETTE`] wrapped by
-/// length, so more items than palette entries reuse colours (never out of
-/// range) and the first `PALETTE.len()` are always distinct. Pure, so the
-/// legend and the series agree on an item's colour from the same index.
+/// Colour of the `index`-th item: [`PALETTE`] wrapped by length, so items
+/// beyond the palette reuse colours and nothing is out of range.
 pub fn palette_color(index: usize) -> (u8, u8, u8) {
     PALETTE[index % PALETTE.len()]
 }
-/// Translucent fill alpha so overlapping series areas read as distinct bands.
+/// Translucent fill alpha, so overlapping areas read as distinct bands.
 pub const FILL_ALPHA: f64 = 0.22;
-/// Line width of each series (in pixels at the draw-time scale). Thicker than
-/// a hairline so a low-but-real trace (a few percent) reads as a curve rather
-/// than a hair along the baseline.
+/// Series line width in px (thicker than a hairline so a low trace still
+/// reads as a curve).
 pub const LINE_WIDTH: f64 = 2.5;
-/// Radius of the "latest sample" marker dot (in pixels).
+/// Radius of the "latest sample" marker dot, in px.
 pub const DOT_RADIUS: f64 = 2.5;
-/// Alpha of the horizontal gridlines and baseline drawn behind the series.
 const GRID_ALPHA: f64 = 0.28;
-/// Neutral grey for gridlines (0–1); the baseline sits a touch darker.
 const GRID_RGB: (f64, f64, f64) = (0.55, 0.55, 0.55);
 const BASELINE_RGB: (f64, f64, f64) = (0.42, 0.42, 0.42);
 
-/// Fraction of the measured span padded above the max and below the min of the
-/// auto-scaled sensor axes (temperature + frequency), so the trace does not
-/// hug the top/bottom edges of the plot. Kept off the series it applies to so
-/// the fixed 0-anchored percent/MB axes are never padded.
+/// Fraction of the measured span padded at both ends of an auto-scaled sensor
+/// axis, so the trace does not hug the plot edges.
 const AUTO_DOMAIN_PAD: f64 = 0.10;
-/// Minimum span (°C) the auto-scaled temperature axis will show, applied as a
-/// floor to the span before padding when the measured range is smaller. Keeps
-/// a near-constant reading from collapsing into a flat line with no context.
+/// Minimum span (°C) the auto-scaled temperature axis shows, so a near-constant
+/// reading does not collapse into a flat line.
 const TEMP_MIN_SPAN: f64 = 15.0;
-/// Minimum span (MHz) the auto-scaled frequency axis will show, applied the
-/// same way as [`TEMP_MIN_SPAN`].
+/// Minimum span (MHz) of the auto-scaled frequency axis.
 const FREQ_MIN_SPAN: f64 = 500.0;
 
-/// Vertical padding above the plot, reserved for the topmost tick label so
-/// the max-value label is never clipped by the widget edge. (The pane title
-/// is rendered by a GTK label above the drawing area in `ui.rs`, so it does
-/// not consume any cairo pixel budget here.)
+/// Vertical padding above the plot, reserved for the topmost tick label. (Pane
+/// titles are GTK labels in `ui.rs`, so they cost no cairo pixels.)
 pub const TOP_PAD: f64 = 14.0;
-/// Whitespace between a label gutter and the plot boundary, so tick labels
-/// don't hug the axis line.
+/// Whitespace between a label gutter and the plot boundary.
 pub const GUTTER_PAD: f64 = 4.0;
-/// Bottom band reserved for the per-disk legend (a coloured swatch + the
-/// device name per disk) in the disk panes. Sized for one line of 10pt text
-/// plus a small top/bottom margin so the swatch+label never clips the bottom
-/// edge.
+/// Bottom band for the per-disk legend (one line of 10 pt text + margins).
 pub const LEGEND_PAD: f64 = 20.0;
-/// Baseline offset from a tick row, so the top tick (y = plot top) stays
-/// inside the widget and the bottom tick (y = plot bottom) is drawn just
-/// above it.
+/// Baseline offset from a tick row, to keep the first/last tick on-canvas.
 const TICK_BASELINE: f64 = 3.0;
 
-/// Splits `values` into the index ranges of its maximal contiguous stretches
-/// of `Some`. `values[i].is_some()` is the only property consulted.
-///
-/// The painter draws each returned run as a single connected path and leaves
-/// the gaps (where the value is `None`) blank. A single sample (the common
-/// case) yields one run `0..1`; an all-`None` slice (no sensor) yields no
-/// runs; an empty slice yields no runs.
+/// Index ranges of the maximal contiguous stretches of `Some` in `values`; the
+/// painter draws each run as one connected path and leaves `None` gaps blank.
 fn iter_some_runs(values: &[Option<f64>]) -> Vec<std::ops::Range<usize>> {
     let mut runs = Vec::new();
     let mut start: Option<usize> = None;
@@ -129,34 +99,17 @@ fn iter_some_runs(values: &[Option<f64>]) -> Vec<std::ops::Range<usize>> {
     runs
 }
 
-/// Maps the i-th of `n` samples (index 0 = oldest) to a pixel x offset within
-/// a plot of width `w`.
+/// X offset (px) of the i-th of `n` samples (0 = oldest) in a plot of width `w`.
 ///
-/// Two phases, continuous at the boundary so there is no visible snap:
+/// Two phases, continuous at the boundary: during warm-up (`n <= fill`) the plot
+/// is left-anchored and the newest sample reaches `w` only when `fill` samples
+/// have arrived; afterwards (`n > fill`) it is right-anchored and the slot
+/// spacing eases from `w / (fill - 1)` to `w / (capacity - 1)` as the window
+/// stretches from `fill` to `capacity` samples, then scrolls.
 ///
-/// * **Warm-up** (`n <= fill`): *left-anchored*. The oldest sample sits on the
-///   left edge and each newer sample steps one slot to the right, the newest
-///   still reaching the right edge only once `n` hits `fill`. At the default
-///   cadence this is the "fill the pane in ~10 s" phase: the trace clearly
-///   grows left→right across the first several samples instead of instantly
-///   stretching a few points across the full width.
-/// * **Settle + scroll** (`n > fill`): *right-anchored*. The newest sample is
-///   pinned to the right edge while the slot spacing **eases linearly** from
-///   the wide warm-up width `w / (fill - 1)` down to the steady width
-///   `w / (capacity - 1)`. As the window stretches from `fill` to `capacity`
-///   samples it therefore covers a growing span of history (the "slowly change
-///   the scale" phase); once `n` reaches `capacity` the spacing is fixed and
-///   the oldest samples slide off the left edge (scroll).
-///
-/// `fill` is the number of samples that span the full width at the end of the
-/// warm-up (≈ 10 s at the default 1.5 s refresh); `capacity` is the steady
-/// rolling-window width in samples (≈ 3 min at that cadence — the `MAX_HISTORY`
-/// cap the deque enforces). The newest sample is always at `w`; each older
-/// sample sits one slot to its left and reports a **negative** x once its slot
-/// offset exceeds `w` (it has scrolled off the left edge). The painter clips
-/// those off-edge samples to the plot rectangle — it must **not** clamp them
-/// onto the left edge, because that would stack the entire stale history into
-/// a single vertical line at `x = 0`.
+/// Samples that have scrolled off the left edge report a **negative** x: the
+/// painter clips them to the plot rectangle and must not clamp them to `x = 0`,
+/// which would stack the whole stale history into one vertical line.
 pub fn sample_x(i: usize, n: usize, fill: usize, capacity: usize, w: f64) -> f64 {
     if n == 0 {
         return 0.0;
@@ -186,18 +139,9 @@ pub fn sample_x(i: usize, n: usize, fill: usize, capacity: usize, w: f64) -> f64
     w - steps_back * slot
 }
 
-/// Maps a value inside a `(min, max)` band to a normalized y position (0..=1)
-/// where `max` is the top (y=0) and `min` the bottom (y=1). Values are clamped
-/// to the band so they never spill off the chart. A degenerate `min >= max`
-/// (including `max < min`, which is a misuse) maps everything to the bottom,
-/// guarding against a zero-span divisor.
-///
-/// A 0-anchored axis is the `min = 0.0` case: CPU/memory pass `(v, 0.0, 100.0)`,
-/// and frequency its ceiling `(v, 0.0, scaling_max_freq)` so a 3.4 GHz trace
-/// sits near the top rather than 0.85% of the height. The auto-scaled
-/// temperature and frequency panes instead pass their measured `(min, max)` so
-/// a 50–85 °C trace spans the full height rather than the middle of a
-/// 0–100 °C axis.
+/// Maps `value` in the band `(min, max)` to a normalized y position (0..=1,
+/// `max` at the top). Clamped to the band; a degenerate `min >= max` maps
+/// everything to the bottom instead of dividing by zero.
 pub fn frac_range(value: f64, min: f64, max: f64) -> f64 {
     if max <= min {
         return 1.0;
@@ -205,29 +149,11 @@ pub fn frac_range(value: f64, min: f64, max: f64) -> f64 {
     1.0 - ((value - min) / (max - min)).clamp(0.0, 1.0)
 }
 
-/// Computes the auto-scaled `(min, max)` domain for a hardware-sensor axis
-/// (temperature or frequency) from its measured samples.
-///
-/// The intent is to zoom the axis to the band the sensor is actually reading
-/// (e.g. 50–85 °C) so the trace spans the full pane height, rather than
-/// sitting in the middle of a fixed 0-anchored axis. The three inputs shape
-/// the result:
-///
-/// * **No measured values** (`values` all `None`, e.g. no sensor): the
-///   `fallback` band is returned verbatim. This is where the "sensor present
-///   but unknown" anchor lives — `0–100 °C` for temperature, the
-///   `scaling_max_freq` ceiling for frequency.
-/// * **`min_span` floor**: the span `max - min` is at least `min_span`, so a
-///   near-constant reading (an idle CPU pinned at 52 °C) does not collapse to
-///   a flat line. The band is widened symmetrically around the measured min
-///   and max.
-/// * **`pad_frac` headroom**: once the span is finalized, both ends are padded
-///   by `pad_frac * span` so the trace does not touch the top/bottom plot
-///   edges. Padding is applied *after* the `min_span` floor so a constant
-///   reading still reads as a band, not a dot.
-///
-/// A negative measured value (a sensor glitch below 0 °C) is clamped so the
-/// domain never runs backwards. Returned with `max > min` guaranteed.
+/// Auto-scaled `(min, max)` domain for a sensor axis (°C or MHz), zoomed to the
+/// band the samples actually span so a 50–85 °C trace fills the pane height.
+/// All-`None` samples return `fallback` verbatim; the span is floored at
+/// `min_span` (widened symmetrically, so a constant reading is a band not a dot)
+/// and then padded by `pad_frac * span`. Always returns `max > min`.
 pub fn auto_domain(
     values: &[Option<f64>],
     fallback: (f64, f64),
@@ -265,39 +191,24 @@ pub fn auto_domain(
     (min.clamp(0.0, max), max)
 }
 
-/// The inner drawable rectangle of a pane. Everything outside (title band,
-/// top padding band, label gutters) is reserved chrome so the series and the
-/// axis labels never overlap.
-///
-/// * `ox, oy` — origin of the plot (lower-left corner, in Cairo y-down
-///   convention `oy` is the plot *top*).
-/// * `w, h` — plot size. Clamped to 0 when chrome exceeds the widget.
+/// Inner drawable rectangle of a pane; the surrounding chrome (title band,
+/// top padding, label gutters) keeps series and axis labels from overlapping.
+/// Dimensions clamp to 0 rather than go negative when chrome exceeds the widget.
 struct Plot {
-    /// x origin of the plot — right after the left gutter.
     ox: f64,
-    /// y origin of the plot — below the title and top-padding bands.
     oy: f64,
-    /// Plot width (0 when the widget is too narrow to fit both gutters).
     w: f64,
-    /// Plot height (0 when the title+padding bands exceed the widget
-    /// height).
     h: f64,
 }
 
 impl Plot {
-    /// Invariant: plot dimensions are non-negative. In the degenerate case
-    /// (chrome exceeds the widget) dimensions clamp to 0 rather than going
-    /// negative, so a caller that draws the plot at non-degenerate sizes still
-    /// stays inside its widget.
+    /// Plot dimensions are non-negative (see the struct doc).
     fn non_negative(&self) -> bool {
         self.ox >= 0.0 && self.oy >= 0.0 && self.w >= 0.0 && self.h >= 0.0
     }
 }
 
-/// Computes the inner plot rectangle for a widget of size `(w, h)` with
-/// `left` and `right` gutter widths (pixels). The plot origin is pushed down
-/// by `TOP_PAD` (space for the top tick label) and `left`/`right` (label
-/// gutters). Dimensions clamp to 0 when chrome exceeds the widget.
+/// Inner plot rectangle for a `(w, h)` widget with `left`/`right` gutters.
 fn plot_rect(w: f64, h: f64, left: f64, right: f64) -> Plot {
     let p = Plot {
         ox: left.max(0.0),
@@ -309,9 +220,7 @@ fn plot_rect(w: f64, h: f64, left: f64, right: f64) -> Plot {
     p
 }
 
-/// Width of the gutter needed to hold the widest of `labels`, measured at
-/// the current font settings: `widest_label + 2*GUTTER_PAD`. An empty slice
-/// or an all-empty measurement yields a zero-width gutter.
+/// Gutter width holding the widest of `labels`: `widest + 2 * GUTTER_PAD`.
 fn measure_gutter(ctx: &Context, labels: &[String]) -> f64 {
     if labels.is_empty() {
         return 0.0;
@@ -323,10 +232,8 @@ fn measure_gutter(ctx: &Context, labels: &[String]) -> f64 {
     width + 2.0 * GUTTER_PAD
 }
 
-/// Faint horizontal gridlines at 25/50/75% of the plot height plus a slightly
-/// darker baseline (the 0 line), all confined to the plot rectangle. Drawn
-/// *before* the series so it reads as a backdrop, and only where the plot has
-/// real area — a degenerate (zero-size) plot draws nothing.
+/// Faint horizontal gridlines (25/50/75 %) plus a darker baseline, drawn before
+/// the series as a backdrop. No-op for a zero-size plot.
 fn draw_gridlines(ctx: &Context, plot: &Plot) {
     if plot.w <= 0.0 || plot.h <= 0.0 {
         return;
@@ -348,16 +255,9 @@ fn draw_gridlines(ctx: &Context, plot: &Plot) {
     let _ = ctx.stroke();
 }
 
-/// Draws one series (area fill + line + latest-sample dot) inside the inner
-/// `plot` rectangle, laid out across `plot.w` on the right-anchored
-/// `capacity`-slot window.
-///
-/// `values[i] = None` leaves a blank gap at that x (the run before and after
-/// it is drawn as its own connected path). `domain` is the `(min, max)` band
-/// that maps to the plot's bottom (`min`, y = plot bottom) and top (`max`,
-/// y = plot top): each series passes its own band (`0–100` for the percent
-/// series, the measured temperature/frequency band for the sensor series), so
-/// a series on a different scale still reads as a normal curve.
+/// Draws one series (area fill, line, latest-sample dot) inside `plot`; a `None`
+/// value leaves a blank gap at that x. `domain` is the `(min, max)` band mapped
+/// to the plot's bottom/top, so a series on any scale reads as a normal curve.
 fn draw_series(
     ctx: &Context,
     plot: &Plot,
@@ -379,18 +279,14 @@ fn draw_series(
     let bottom = plot.oy + plot.h;
     for run in &runs {
         let (a, z) = (run.start, run.end);
-        // Clip the series body to the plot rectangle. `sample_x` reports a
-        // negative x for samples that have scrolled off the left edge during
-        // the settle/scroll ramp, so without a clip those segments would paint
-        // into the left gutter (and, before the fix, clamp into a vertical line
-        // at the left edge). The clip discards them so the trace fades out as
-        // it reaches the left edge.
+        // Clip to the plot: `sample_x` reports a negative x for samples that have
+        // scrolled off the left edge, and without a clip they would paint into
+        // the left gutter.
         let _ = ctx.save();
         ctx.new_path();
         ctx.rectangle(plot.ox, plot.oy, plot.w, plot.h);
         ctx.clip();
-        // 1) Area fill (low alpha) from the plot bottom up to the run's
-        //    curve.
+        // 1) Area fill (low alpha) from the plot bottom up to the curve.
         ctx.new_path();
         ctx.move_to(x_at(a), bottom);
         for i in a..z {
@@ -412,9 +308,7 @@ fn draw_series(
         let _ = ctx.stroke();
         let _ = ctx.restore();
     }
-    // 3) "Latest sample" marker on the newest run (the run ending at n-1),
-    //    so the "now" value stays visible even before a second sample
-    //    arrives.
+    // 3) "Latest sample" marker, so the now-value shows before a 2nd sample.
     if let Some(last) = runs.last() {
         if last.end == n {
             ctx.new_path();
@@ -431,57 +325,37 @@ fn draw_series(
     }
 }
 
-/// Which half of the split usage graph a `DrawingArea` should paint.
-///
-/// The graph is rendered in two side-by-side panes so each pair of series
-/// gets enough horizontal room to read: [`ChartPane::CpuMem`] draws the two
-/// percent series (memory + CPU) on a shared 0–100% grid, and
-/// [`ChartPane::FreqTemp`] draws the two hardware-sensor series (frequency,
-/// temperature) on their own dedicated axes. Both panes read the same
-/// rolling history and are drawn at the same cadence; only the series each
-/// paints differ.
+/// Which pair of series a `DrawingArea` paints. Panes are side-by-side so each
+/// pair of series has room to read; all read the same rolling history.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChartPane {
-    /// The CPU + memory utilization pane (percent series).
+    /// CPU% + MEM% on a shared 0–100 % axis.
     CpuMem,
-    /// The CPU-frequency + temperature pane (MHz / °C series).
+    /// CPU frequency (MHz) + temperature (°C), each auto-scaled.
     FreqTemp,
-    /// The GPU utilization + VRAM pane (two percent series, 0–100%),
-    /// mirroring `CpuMem` but reading `gpu_use` and `gpu_vram` from the
-    /// [`Sample`] history.
+    /// GPU use + VRAM, both 0–100 %.
     GpuUseVram,
-    /// The GPU temperature pane (single °C series). Rendered with the
-    /// `GpuTemp` layout where both the left and right slot carry the same
-    /// reading so that the shared two-axis drawing path needs no change.
+    /// GPU temperature (°C); both axis slots carry the same reading so the
+    /// shared two-axis drawing path needs no change.
     GpuTemp,
-    /// The disk-throughput pane: **one coloured line per physical disk**
-    /// (read + write bytes/s), all drawn on a **single** shared bytes/s axis.
-    /// A colour + device name legend sits below the plot. The i-th disk
-    /// (stable `/proc/diskstats` order) has a fixed colour from
-    /// [`PALETTE`].
+    /// One line per physical disk (read + write bytes/s) on a single axis, with
+    /// a colour + device-name legend below the plot.
     DiskThroughput,
-    /// The disk-utilization pane: one coloured line per physical disk
-    /// (0–100 % of the interval spent in I/O), drawn on a **single** shared
-    /// 0–100 % axis. Same legend layout as [`ChartPane::DiskThroughput`].
+    /// One line per physical disk (0–100 % of the interval in I/O), single axis,
+    /// same legend layout as [`ChartPane::DiskThroughput`].
     DiskUtil,
 }
 
-/// Configuration the chart needs to lay out its series, decoupled from the
-/// GTK widgets that own the samples. `freq_max_mhz` is the top of the
-/// frequency axis (MHz), `mem_max_mb` the top of the memory axis (MB — the
-/// installed RAM, like `freq_max_mhz` is `scaling_max_freq`), `fill` is the
-/// number of samples that span the full width once the warm-up finishes, and
-/// `capacity` is the steady rolling-window width in samples.
+/// Series layout config, decoupled from the GTK widgets holding the samples.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChartConfig {
-    /// Top of the frequency-axis domain in MHz.
+    /// Top of the frequency-axis domain, in MHz.
     pub freq_max_mhz: f64,
-    /// Top of the memory-axis domain in MB (installed RAM).
+    /// Top of the memory-axis domain, in MB (installed RAM).
     pub mem_max_mb: f64,
-    /// Number of samples that fill the plot width at the end of the warm-up
-    /// (≈ 10 s at the default 1.5 s refresh).
+    /// Samples needed to fill the plot width (≈ 10 s at the default refresh).
     pub fill: usize,
-    /// Number of samples a full steady rolling window holds.
+    /// Steady rolling-window width, in samples.
     pub capacity: usize,
 }
 
@@ -525,14 +399,8 @@ pub fn axis_tick_percent(p: f64) -> String {
     format!("{:.0}%", p)
 }
 
-/// Sums a per-disk rate (bytes/second) across `disks`, ignoring `None`
-/// entries. Returns `None` when no disk reports a value (e.g. no physical
-/// disk, or a sample whose reading is not measurable) — so the series paints
-/// a blank gap rather than a spurious zero. The first sample now carries a
-/// since-boot lifetime rate (computed by `disk_status::lifetime_rates`) in
-/// the normal case, so a disk graph starts with a value on the left edge
-/// just like the CPU graph. The two throughput series share this helper so
-/// the per-sample total is computed identically for read and write.
+/// Sum of a per-disk rate across `disks`, `None` when no disk reports one (so
+/// the series paints a gap rather than a spurious zero).
 fn disks_total(
     disks: &[crate::disk_status::DiskSample],
     field: fn(&crate::disk_status::DiskSample) -> Option<f64>,
@@ -548,13 +416,9 @@ fn disks_total(
     any.then_some(sum)
 }
 
-/// Device names to legend + plot, in the newest sample's `/proc/diskstats`
-/// order. Each disk's *colour* is derived from its position here, by
-/// [`palette_color`]. Using the newest non-empty sample (not merely
-/// `samples.last()`) means a sample whose disk read happened to come back
-/// empty still legends the disks the host did have measured; a host with no
-/// disk at all (every sample's `disks` empty) draws a blank pane with no
-/// legend.
+/// Legend + plot device names, in the newest *non-empty* sample's
+/// `/proc/diskstats` order; each disk's colour comes from its position via
+/// [`palette_color`].
 pub fn disk_names(samples: &[Sample]) -> Vec<String> {
     samples
         .iter()
@@ -564,12 +428,9 @@ pub fn disk_names(samples: &[Sample]) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The per-sample value (read + write, bytes/s) for the disk `name`, for each
-/// sample in order (oldest first). A sample that does not contain the disk
-/// (a hot-unplug/re-plug or `disks` empty) is `None` there — `iter_some_runs`
-/// then leaves a blank gap rather than a spurious zero, and `draw_series`
-/// never touches a `None`. `None` fields on a *present* disk (a counter
-/// regression) also read as a gap.
+/// Per-sample read + write bytes/s for the disk `name`, oldest first. A sample
+/// without that disk (or with no measurable field) is `None` there, leaving a
+/// blank gap.
 pub fn per_disk_throughput(samples: &[Sample], name: &str) -> Vec<Option<f64>> {
     samples
         .iter()
@@ -586,8 +447,8 @@ pub fn per_disk_throughput(samples: &[Sample], name: &str) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// The per-sample utilization (0–100%) for the disk `name`, same `None`-gap
-/// semantics as [`per_disk_throughput`] for a sample lacking the disk.
+/// Per-sample utilization (0–100 %) for the disk `name`, with the same `None`-
+/// gap semantics as [`per_disk_throughput`].
 pub fn per_disk_util(samples: &[Sample], name: &str) -> Vec<Option<f64>> {
     samples
         .iter()
@@ -600,12 +461,8 @@ pub fn per_disk_util(samples: &[Sample], name: &str) -> Vec<Option<f64>> {
         .collect()
 }
 
-/// Zero-anchored `(min, max)` domain for a set of series, floored at `floor`
-/// so an idle host still reads as a real axis rather than a flat 0 line. The
-/// top is `max(floor, the series' maximum)`, the bottom always `0.0`. All
-/// disks share the returned band, so a slow disk sits low on the same axis as
-/// a fast one (the "one y axis" layout) rather than each getting its own.
-/// An all-`None` set (no disk in any sample) yields the floored band.
+/// Zero-anchored `(min, max)` domain floored at `floor`, shared by every series
+/// passed in so disks read on one common axis.
 pub fn shared_floor_domain(series: &[Vec<Option<f64>>], floor: f64) -> (f64, f64) {
     let max = series
         .iter()
@@ -615,15 +472,8 @@ pub fn shared_floor_domain(series: &[Vec<Option<f64>>], floor: f64) -> (f64, f64
     (0.0, max.max(floor))
 }
 
-/// One entry in a pane's legend band. Both the swatch it draws and the
-/// colour of the series' line/tick are `color`, so swatch and series agree
-/// by construction. `label` is what the user sees in the band.
-///
-/// Legends are the observable, testable part of a pane (the cairo drawing
-/// around them is not), so this pure function is the single source of the
-/// list `paint_disk_pane` and the dual-axis path both render — both the disk
-/// and the metric panes draw their series from the same palette and expose
-/// the same labels, so the tab reads as one coherent set of graphs.
+/// `(label, colour)` pairs of a pane's legend band. Pure, so legends are
+/// unit-testable without a cairo context.
 pub fn legend_items_for_pane(pane: ChartPane) -> Vec<(String, (u8, u8, u8))> {
     match pane {
         ChartPane::CpuMem => vec![
@@ -639,27 +489,19 @@ pub fn legend_items_for_pane(pane: ChartPane) -> Vec<(String, (u8, u8, u8))> {
             ("VRAM".to_string(), palette_color(SERIES_MEM)),
         ],
         ChartPane::GpuTemp => vec![("GPU Temp".to_string(), palette_color(SERIES_TEMP))],
-        // Disk panes never reach this function: `paint_usage_chart` routes them
-        // to `paint_disk_pane` (which builds its own per-disk legend) before the
-        // dual-axis path below. The arm exists only so the `match` is
-        // exhaustive for the `pub` API; the `Vec::new()` value is never used.
+        // Disk panes never reach this function: `paint_usage_chart` routes them to
+        // `paint_disk_pane` first. The arm only makes the `match` exhaustive.
         ChartPane::DiskThroughput | ChartPane::DiskUtil => Vec::new(),
     }
 }
 
-/// Formats a byte/second axis tick as a compact label: `"16 GB/s"`,
-/// `"128 MB/s"`, `"512 KB/s"`, `"0 B/s"`. Forwards to `format_bytes_per_s`,
-/// which already picks the largest whole unit that keeps the value >= 1 (so a
-/// top tick of a 480 MiB/s disk reads as `480 MB/s` rather than `0.5 GB/s`).
+/// Compact bytes/second label: `"16 GB/s"`, `"128 MB/s"`, `"512 KB/s"`.
 pub fn axis_tick_bytes(bps: f64) -> String {
     format_bytes_per_s(Some(bps))
 }
 
-/// Formats a byte rate (bytes/second) as a compact, human label: `"12.3 MB/s"`,
-/// `"1.2 GB/s"`. Values under 1 KiB/s read as `"<1 KB/s"`, so a near-idle disk
-/// still reads as a real (tiny) speed rather than `0` or a confusing `0.0`.
-/// Used by the disk pane-header readout where a decimal MB/s value reads
-/// better than a raw integer-bytes tick.
+/// Human bytes/second label (`"12.3 MB/s"`); `None` reads as `"-"`, and a
+/// sub-KiB rate reads as `"<1 B/s"` rather than `0`.
 fn format_bytes_per_s(bps: Option<f64>) -> String {
     let Some(v) = bps else {
         return "-".into();
@@ -681,10 +523,7 @@ fn format_bytes_per_s(bps: Option<f64>) -> String {
     }
 }
 
-/// Compact "Gigabyte" label for a value in MB, with one decimal ("14.2 GB"),
-/// falling back to whole megabytes ("512 MB") when the amount is under a
-/// gigabyte. Used by the pane-header readout where a decimal-GB value reads
-/// better than the integer-GB axis tick.
+/// Compact MB label: a whole GiB multiple reads as GB, anything else as MB.
 fn gig_label(mb: f64) -> String {
     if mb >= 1024.0 {
         format!("{:.1} GB", mb / 1024.0)
@@ -693,11 +532,8 @@ fn gig_label(mb: f64) -> String {
     }
 }
 
-/// The live readout for the CPU & Memory pane header: `Cpu 4.5% · Mem 14.2 GB`.
-/// `cpu`/`mem` are percents (0–100) as stored in [`Sample`]; `mem_max_mb`
-/// scales the percent into an absolute amount matching the pane's right axis.
-/// The `Cpu`/`Mem` labels make a bare value unambiguous (it never reads as a
-/// stray `100` or `8`), mirroring the `Freq`/`Temp` labels on the other pane.
+/// CPU & MEM pane header readout: `Cpu 4.5% · Mem 14.2 GB`. `mem_max_mb` scales
+/// the percent into an absolute amount matching the right axis.
 pub fn cpu_mem_readout(cpu: f64, mem: f64, mem_max_mb: f64) -> String {
     format!(
         "Cpu {cpu:.1}% \u{b7} Mem {}",
@@ -705,11 +541,8 @@ pub fn cpu_mem_readout(cpu: f64, mem: f64, mem_max_mb: f64) -> String {
     )
 }
 
-/// The live readout for the GPU Use & VRAM pane header: `Use 12% · Vram 97%`.
-/// `use_pct`/`vram_pct` are percents (0–100) as stored in [`Sample`]; both
-/// both are percents (not scaled to a byte axis) so the header is the literal
-/// GPU values the user is looking at. `None` values (no GPU) read as
-/// `"-"` so a missing reading never reads as `0`.
+/// GPU Use & VRAM pane header readout: `Use 12% · Vram 97%`; `None` reads as
+/// `"-"`, never as `0`.
 pub fn gpu_use_vram_readout(use_pct: Option<f64>, vram_pct: Option<f64>) -> String {
     let use_lbl = use_pct
         .map(|v| format!("{v:.0}%"))
@@ -720,8 +553,7 @@ pub fn gpu_use_vram_readout(use_pct: Option<f64>, vram_pct: Option<f64>) -> Stri
     format!("Use {use_lbl} \u{b7} Vram {vram_lbl}")
 }
 
-/// The live readout for the GPU Temp pane header: `Temp 68.4 °C`. A `None`
-/// sensor reads as `"-"`.
+/// GPU Temp pane header readout: `Temp 68.4 °C`; `None` reads as `"-"`.
 pub fn gpu_temp_readout(temp_c: Option<f64>) -> String {
     let temp = temp_c
         .map(|c| format!("{c:.1} °C"))
@@ -729,12 +561,9 @@ pub fn gpu_temp_readout(temp_c: Option<f64>) -> String {
     format!("Temp {temp}")
 }
 
-/// The live readout for the Disk Throughput pane header. For one disk it lists
-/// the name with its per-interval read + write speed (`nvme0n1 R 1.2 MB/s · W
-/// 3.4 MB/s`); for several it reports the count plus the total of each
-/// (`2 disks · R 4.0 MB/s · W 6.0 MB/s`). `None` fields read as `"-"`; an
-/// empty list (no physical disk) reads as `"no disk"`, matching the plot's
-/// blank pane.
+/// Disk Throughput header readout: one disk shows its name and R/W rates
+/// (`nvme0n1 R 1.2 MB/s · W 3.4 MB/s`), several show the count and totals
+/// (`2 disks · R 4.0 MB/s · W 6.0 MB/s`); no disk reads as `"no disk"`.
 pub fn disk_throughput_readout(disks: &[DiskSample]) -> String {
     if disks.is_empty() {
         return "no disk".into();
@@ -759,10 +588,8 @@ pub fn disk_throughput_readout(disks: &[DiskSample]) -> String {
     }
 }
 
-/// The live readout for the Disk Utilization pane header: `Util 12%` — the
-/// busiest disk's share of the interval spent in I/O (0–100%). Reading the max
-/// (not the sum) keeps a multi-disk host from ever exceeding 100%; a `None`
-/// reading (first sample / no disk) reads as `"-"`.
+/// Disk Utilization header readout: `Util 12%` — the *busiest* disk (the max, so
+/// a multi-disk host cannot exceed 100 %); `None` reads as `"-"`.
 pub fn disk_util_readout(disks: &[DiskSample]) -> String {
     let util = disks
         .iter()
@@ -775,20 +602,15 @@ pub fn disk_util_readout(disks: &[DiskSample]) -> String {
     format!("Util {util}")
 }
 
-/// The live readout for the CPU Freq & Temp pane header:
-/// `Freq 3.7 GHz · Temp 56 °C`. A `None` sensor (no frequency or temperature
-/// source) reads as `"-"` so a missing reading never reads as `0`.
+/// CPU Freq & Temp pane header readout: `Freq 3.7 GHz · Temp 56 °C`; `None`
+/// reads as `"-"`.
 pub fn freq_temp_readout(freq_mhz: Option<f64>, temp_c: Option<f64>) -> String {
     let freq = freq_mhz.map(axis_tick_mhz).unwrap_or_else(|| "-".into());
     let temp = temp_c.map(axis_tick_celsius).unwrap_or_else(|| "-".into());
     format!("Freq {freq} \u{b7} Temp {temp}")
 }
 
-/// Formats a memory-axis tick (in MB) as a compact, human label: a clean
-/// whole GiB multiple reads as GB (`"16 GB"`, `"2 GB"`), anything else stays
-/// in MB (`"1536 MB"`, `"32 MB"`, `"0 MB"`). This keeps the top tick of a 16 GB
-/// host readable as `16 GB` while a host whose MemTotal isn't a clean GiB
-/// boundary still reads as a sensible MB value rather than `15.4 GC`.
+/// Memory-axis tick label: a clean GiB multiple reads as GB, otherwise MB.
 pub fn axis_tick_mb(mb: f64) -> String {
     if mb >= 1024.0 && (mb / 1024.0).fract() == 0.0 {
         format!("{:.0} GB", mb / 1024.0)
@@ -797,28 +619,20 @@ pub fn axis_tick_mb(mb: f64) -> String {
     }
 }
 
-/// The three tick rows for a chart with a measured `(min, max)` band — the top,
-/// the midpoint, and the bottom — returned as `(fraction, label)` pairs where
-/// `fraction` is the normalized y offset (0 = top, 1 = bottom) within the
-/// plot. The top/bottom labels are the exact band edges and the midpoint label
-/// is their average, so an auto-scaled axis (e.g. a 40–90 °C band) reads as a
-/// real range rather than 0–100.
+/// `(fraction, label)` tick rows for a measured band: top, midpoint, bottom.
 fn axis_range_ticks(min: f64, max: f64, format: fn(f64) -> String) -> Vec<(f64, String)> {
     let mid = (min + max) / 2.0;
     vec![(0.0, format(max)), (0.5, format(mid)), (1.0, format(min))]
 }
 
-/// Whether an axis column sits on the left or right edge of the plot.
+/// Whether an axis column sits on the left or right plot edge.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum AxisSide {
     Left,
     Right,
 }
 
-/// Draws the tick labels for one axis *outside* the plot, in the left or
-/// right gutter (as named by `side`). Labels sit `GUTTER_PAD` away from the
-/// plot edge so they never overlap the series, and a faint guide is drawn
-/// along the plot edge the tick belongs to.
+/// Draws one axis' tick labels in the left or right gutter, tinted `rgb`.
 fn draw_axis_ticks(
     ctx: &Context,
     plot: &Plot,
@@ -838,8 +652,6 @@ fn draw_axis_ticks(
             AxisSide::Left => (plot.ox - GUTTER_PAD - width).max(0.0),
             AxisSide::Right => plot.ox + plot.w + GUTTER_PAD,
         };
-        // Top tick sits below its row, bottom tick above, so both stay
-        // on-canvas.
         let baseline_y = if frac < 0.5 {
             y + TICK_BASELINE
         } else {
@@ -861,18 +673,8 @@ fn draw_axis_ticks(
     let _ = ctx.stroke();
 }
 
-/// Paints a horizontal **legend band** at the bottom of a chart widget:
-/// one filled colour swatch + the series label per item, laid out
-/// left-to-right and wrapping to a second row if the items overflow the
-/// pane width. The swatch carries each series' colour; the label is drawn
-/// in the theme's foreground colour (`text_rgba`) so it reads on any
-/// background.
-///
-/// `band_top` is the top y-coordinate of the band (usually `plot.oy +
-/// plot.h`, i.e. immediately below the series), and `band_h` its height
-/// (usually `h - band_top` — the `LEGEND_PAD` band reserved at the bottom
-/// of the pane). An empty `items` slice paints nothing, and a band with no
-/// vertical space is likewise a no-op.
+/// Paints the bottom legend band: one colour swatch + label per item, wrapping
+/// to a second row on overflow. No-op when `items` is empty or `band_h <= 0`.
 fn paint_legend(
     ctx: &Context,
     w: f64,
@@ -890,8 +692,6 @@ fn paint_legend(
     let row_step = swatch + 4.0; // vertical advance when wrapping (px)
     let right_edge = w - GUTTER_PAD;
     let mut x = GUTTER_PAD;
-    // First row's text baseline, centred within the band so the swatch sits
-    // on the same visual line as the label.
     let mut baseline = band_top + band_h / 2.0;
     for (label, rgb) in items {
         let (r, g, b) = rgb_to_f64(*rgb);
@@ -903,12 +703,9 @@ fn paint_legend(
             baseline += row_step;
         }
         let swatch_top = baseline - swatch / 2.0;
-        // Filled colour swatch.
         ctx.set_source_rgb(r, g, b);
         ctx.rectangle(x, swatch_top, swatch, swatch);
         let _ = ctx.fill();
-        // Label in the theme's foreground colour (`text_rgba`) so it reads
-        // on any background; the swatch carries the series' colour.
         ctx.set_source_rgba(text_rgba.0, text_rgba.1, text_rgba.2, 1.0);
         ctx.move_to(x + swatch + swatch_to_text, baseline);
         let _ = ctx.show_text(label);
@@ -916,56 +713,30 @@ fn paint_legend(
     }
 }
 
-/// One series painted inside a pane: its per-sample values, the `(min, max)`
-/// band mapped to the plot's bottom/top, its colour, the unit-tick formatter,
-/// and which gutter carries its axis ticks.
+/// One series to paint: per-sample values, its `(min, max)` band, colour, tick
+/// formatter, and which gutter carries its axis.
 struct PaneSeries {
-    /// Per-sample values (oldest first); `None` for a sample without a reading.
     values: Vec<Option<f64>>,
-    /// `(min, max)` band that maps to the plot's bottom and top.
     domain: (f64, f64),
-    /// Colour (0–255); the series' line, tick, and legend swatch use this.
     color: (u8, u8, u8),
-    /// Unit-tick formatter (percent, GB, MHz, °C, …).
     tick: fn(f64) -> String,
-    /// Which gutter the series' axis ticks sit in.
     side: AxisSide,
 }
 
-/// A fully data-driven description of one pane: the series to paint, in
-/// back-to-front z-order, plus the legend band below the plot. [`pane_model`]
-/// builds it from the samples; [`paint_model`] renders it. Everything
-/// pane-specific — which [`Sample`] fields feed which axis, on what band, in
-/// which gutter — is data here, so the painter itself has no per-pane branches.
+/// Data-driven description of one pane: the series in back-to-front z-order plus
+/// the legend band. [`pane_model`] builds it, [`paint_model`] renders it, so
+/// the painter has no per-pane branches.
 struct PaneModel {
-    /// Series in paint order: the first entry is the back-most (drawn first).
     series: Vec<PaneSeries>,
-    /// Legend band items — (label, swatch colour) — drawn left-to-right.
-    /// Empty for the blank disk pane (no disk in any sample).
     legend: Vec<(String, (u8, u8, u8))>,
 }
 
 /// Builds the [`PaneModel`] for `pane` from the rolling `samples` history.
-///
-/// Pure — no cairo, no widgets — so each pane's series extraction (which
-/// fields feed which axis, and their bands) is unit-testable without a
-/// drawing context:
-///
-/// * [`ChartPane::CpuMem`] — CPU% on the left 0–100% axis, RAM on the right
-///   MB axis (top = installed RAM, like `freq_max_mhz` for Freq/Temp), so a
-///   10 GB / 16 GB trace reads near the top rather than 63% of the way down.
-/// * [`ChartPane::FreqTemp`] — frequency (left) and temperature (right), each
-///   on its own **auto-scaled** band zoomed to the measured range, with a
-///   fallback band (`scaling_max_freq` ceiling / 0–100 °C) when a sensor is
-///   absent (all samples `None`).
-/// * [`ChartPane::GpuUseVram`] — two 0–100% series (GPU use left, VRAM
-///   right): the literal GPU numbers the user is looking at.
-/// * [`ChartPane::GpuTemp`] — a single auto-scaled °C series on the left.
-/// * [`ChartPane::DiskThroughput`] / [`ChartPane::DiskUtil`] — **one series
-///   per physical disk**, all sharing a single axis (bytes/s or %), with a
-///   colour+name legend below the plot. The i-th disk (stable `/proc/diskstats`
-///   order) has [`palette_color`] of its ordinal, so series and legend agree.
-///   No disk in any sample yields an empty model (a blank pane).
+/// Pure, so each pane's axis choices are unit-testable without cairo:
+/// `CpuMem` puts CPU% on a 0–100 % axis and RAM on a 0–`mem_max_mb` axis;
+/// `FreqTemp` auto-scales each sensor; `GpuUseVram` is two 0–100 % series;
+/// `GpuTemp` is one auto-scaled °C series; the disk panes put one series per
+/// physical disk on a single shared axis (no disk yields an empty model).
 fn pane_model(pane: ChartPane, samples: &[Sample], cfg: &ChartConfig) -> PaneModel {
     match pane {
         // Back-to-front: MEM (right MB axis) under CPU (left % axis).
@@ -1125,12 +896,9 @@ fn tick_labels(s: &PaneSeries) -> [String; 3] {
     [tick(max), tick((min + max) / 2.0), tick(min)]
 }
 
-/// Paints one pane from its [`PaneModel`]: gutters sized from the axis tick
-/// labels, gridlines, the series back-to-front, one axis per side (drawn by
-/// the first series on that side, tinted toward its colour), and the legend
-/// band below the plot. A model with no series paints nothing (the blank disk
-/// pane). The pane title is drawn by the GTK layer as a centered `Label`
-/// *above* this widget — cairo does not paint it here.
+/// Paints one pane from its [`PaneModel`]: gutters, gridlines, the series in
+/// paint order, one axis per side, and the legend band. A model with no series
+/// paints nothing. The pane title is a GTK label above this widget.
 fn paint_model(
     ctx: &Context,
     w: f64,
@@ -1176,8 +944,7 @@ fn paint_model(
             draw_axis_ticks(ctx, &plot, s.domain, s.color, s.tick, side);
         }
     }
-    // Legend band below the plot: the single pure source ([`pane_model`]'s
-    // `legend`) of what the tests observe and the user sees.
+    // Legend band below the plot.
     paint_legend(
         ctx,
         w,
@@ -1188,16 +955,9 @@ fn paint_model(
     );
 }
 
-/// Paints one pane of the split rolling-window usage chart into `ctx`,
-/// spanning `(w, h)`: [`pane_model`] turns the samples into a [`PaneModel`],
-/// [`paint_model`] renders it. The plot keeps a `TOP_PAD` band above for the
-/// topmost tick label (so it is never clipped by the widget edge) and
-/// left/right gutters for tick labels, sized at draw time from
-/// `ctx.text_extents` so even the widest label (e.g. `"100 °C"`) never
-/// clips.
-///
-/// A series whose samples are all `None` (no sensor) is skipped. An empty
-/// history paints a blank, valid chart.
+/// Paints one pane of the rolling-window usage chart into `(w, h)`: [`pane_model`]
+/// extracts the series, [`paint_model`] renders them. An empty history paints a
+/// blank but valid chart.
 pub fn paint_usage_chart(
     ctx: &Context,
     w: f64,
@@ -1205,9 +965,7 @@ pub fn paint_usage_chart(
     samples: &[Sample],
     cfg: &ChartConfig,
     pane: ChartPane,
-    // Theme's foreground (text) colour in `0–1` RGB for the legend text
-    // (series labels / disk names).
-    text_rgba: Rgba,
+    text_rgba: Rgba, // theme foreground colour, for the legend text
 ) {
     if w <= 0.0 || h <= 0.0 {
         return;
