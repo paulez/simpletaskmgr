@@ -90,7 +90,31 @@ fn read_number(obj: &serde_json::Value, key: &str) -> Option<f64> {
 /// Bounded wait for a `rocm-smi` answer. The spawn runs on the GTK main
 /// loop every sampling tick, so a wedged `rocm-smi` (driver faults happen;
 /// the process can block in the kernel) must not be able to freeze the UI.
-const ROCSMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+const ROCMSMI_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// How many fallback-needing ticks pass between `rocm-smi` spawns on hosts
+/// where the sysfs backend lacks the needed attributes.
+///
+/// The fallback spawns a subprocess whose full runtime blocks the GTK main
+/// loop (bounded by [`ROCMSMI_TIMEOUT`]); spawning it on *every* tick would
+/// stutter on exactly the hosts that need it. Throttling to one spawn per
+/// this many ticks keeps the GPU series fresh enough (the carry-forward in
+/// `SystemMetrics::push_sample` fills the gaps) without freezing the loop.
+/// The first fallback-needing tick always spawns, so startup detection is
+/// unaffected.
+pub const ROCMSMI_FALLBACK_EVERY: u64 = 4;
+
+/// How many ticks have needed the `rocm-smi` fallback so far (the sysfs
+/// backend failed). Monotonic for the session; only the GTK main thread
+/// touches it in practice, and the atomic keeps the accounting well-defined
+/// regardless.
+static ROCMSMI_FALLBACK_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Whether the `attempt`th fallback-needing tick may spawn `rocm-smi`
+/// (see [`ROCMSMI_FALLBACK_EVERY`]). Pure, so the cadence is unit-tested.
+fn rocm_fallback_due(attempt: u64) -> bool {
+    attempt == 1 || attempt.is_multiple_of(ROCMSMI_FALLBACK_EVERY)
+}
 
 /// The failure modes of [`run_with_timeout`].
 pub enum GpuRunError {
@@ -300,14 +324,25 @@ fn read_temp_input(hwmon: &Path) -> Option<f64> {
 /// Reads the representative GPU sample from the `amdgpu` `sysfs` interface
 /// by default — instant, no subprocess. If those attributes are
 /// unavailable (driver without them, attributes masked, …), falls back to
-/// the `rocm-smi` backend (utilization, VRAM, and edge temperature). Returns
-/// `None` on hosts without a readable AMD GPU — a normal, expected condition.
-/// Used both by the per-sample `push_sample` and by the startup probe
-/// (`gpu_available`).
+/// the `rocm-smi` backend (utilization, VRAM, and edge temperature),
+/// throttled to [`ROCMSMI_FALLBACK_EVERY`] ticks per spawn so a host that
+/// needs the fallback doesn't block the main loop every tick. Returns
+/// `None` on hosts without a readable AMD GPU — a normal, expected
+/// condition. Used both by the per-sample `push_sample` and by the startup
+/// probe.
 pub fn read_gpu_card() -> Option<GpuSample> {
     match read_gpu_sysfs() {
         Some(s) => Some(s),
-        None => read_rocm_smi(),
+        None => {
+            // Throttled subprocess fallback (see `ROCMSMI_FALLBACK_EVERY`).
+            let attempt =
+                ROCMSMI_FALLBACK_COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+            if rocm_fallback_due(attempt) {
+                read_rocm_smi()
+            } else {
+                None
+            }
+        }
     }
 }
 
@@ -317,7 +352,7 @@ pub fn read_gpu_card() -> Option<GpuSample> {
 fn read_rocm_smi() -> Option<GpuSample> {
     let mut rocm = std::process::Command::new("rocm-smi");
     rocm.args(["--showuse", "--showmemuse", "--showtemp", "--json"]);
-    let stdout = match run_with_timeout(&mut rocm, ROCSMI_TIMEOUT) {
+    let stdout = match run_with_timeout(&mut rocm, ROCMSMI_TIMEOUT) {
         Ok(out) => out,
         Err(GpuRunError::Spawn(e)) => {
             // rocm-smi not on PATH is the common case on non-AMD hosts.
@@ -365,6 +400,21 @@ pub fn gpu_available() -> bool {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    // ---- rocm-smi fallback throttle -------------------------------------------
+
+    /// The fallback spawns on the first fallback-needing tick (startup
+    /// detection) and then only every `ROCMSMI_FALLBACK_EVERY` ticks.
+    #[test]
+    fn test_rocm_fallback_throttle_cadence() {
+        assert!(rocm_fallback_due(1), "first attempt always spawns");
+        assert!(!rocm_fallback_due(2));
+        assert!(!rocm_fallback_due(3));
+        assert!(rocm_fallback_due(4), "every 4th attempt spawns");
+        assert!(!rocm_fallback_due(5));
+        assert!(rocm_fallback_due(8));
+        assert!(rocm_fallback_due(ROCMSMI_FALLBACK_EVERY * 20));
+    }
 
     // ---- Bounded subprocess --------------------------------------------------
 
