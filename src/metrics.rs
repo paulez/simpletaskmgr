@@ -7,14 +7,9 @@ use crate::cpu_status::read_cpu0_freq_mhz;
 use crate::disk_status::{read_uptime_secs, DiskSample, DiskStatus};
 use crate::gpu_status::GpuSample;
 
-/// One system-wide usage sample.
-///
-/// `cpu`, `mem`, `gpu_use` and `gpu_vram` are percentages (0–100), the same
-/// units the graph plots. The GPU fields (and `freq`/`temp`) are `Option`
-/// because their source is platform-conditional — a host without a GPU or,
-/// respectively, the `cpufreq`/`hwmon` interface reports `None` and the UI
-/// reads those as a blank series. `disks` is a per-disk reading (empty on no
-/// physical disk); it breaks `Copy`, so the history clones on access.
+/// One system-wide usage sample. The `cpu`/`mem`/GPU fields are percentages
+/// (0–100); GPU, `freq` and `temp` are `Option` because their sources are
+/// platform-conditional. `disks` breaks `Copy`, so the history clones on access.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Sample {
     /// System CPU utilization percent (0–100) for the interval since the
@@ -38,13 +33,10 @@ pub struct Sample {
     /// GPU edge temperature in °C read from the same source, or `None`
     /// when no GPU is available.
     pub gpu_temp: Option<f64>,
-    /// Per-physical-disk read/write throughput and utilization for this
-    /// interval, one entry per physical disk. Empty when no physical disk is
-    /// present; each field is `None` (and the UI shows a blank) when the
-    /// reading is not measurable — a counter regression on any sample, or the
-    /// first sample on a host without a readable `/proc/uptime`. The first
-    /// sample otherwise reports a since-boot lifetime rate, so the series
-    /// starts at the left edge instead of leaving a blank slot.
+    /// Per-physical-disk readings for this interval, empty when none is present.
+    /// A field is `None` when the reading is not measurable; the first sample
+    /// otherwise carries a since-boot lifetime rate so the series starts at the
+    /// left edge.
     pub disks: Vec<DiskSample>,
 }
 
@@ -58,18 +50,9 @@ pub struct StatBaseline {
     pub last_idle: u64,
 }
 
-/// Parses one aggregate `cpu` line from `/proc/stat` into its total and idle
-/// tick counts.
-///
-/// Field layout (space-separated, after the `cpu` label):
-/// user nice system idle iowait irq softirq steal guest guest_nice.
-/// `idle` here is fields 4 + 5 (idle + iowait), which is the conventional
-/// "not doing work" time for utilization math. The kernel already includes
-/// `guest` in `user` and `guest_nice` in `nice`, so fields 8 and 9 are
-/// excluded from the total to avoid double-counting them (the same choice
-/// `top` makes).
-///
-/// Returns `None` if the line can't be parsed as at least five fields.
+/// Parses one aggregate `cpu` line of `/proc/stat` into `(total, idle)` ticks.
+/// `idle` is idle + iowait; `guest`/`guest_nice` are excluded from the total
+/// because the kernel already counts them in `user`/`nice` (as `top` does).
 pub fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
     let mut fields = line.split_whitespace();
     if fields.next()? != "cpu" {
@@ -98,12 +81,8 @@ pub fn parse_cpu_line(line: &str) -> Option<(u64, u64)> {
     Some((total, idle_total))
 }
 
-/// Computes CPU utilization percent from two aggregate `/proc/stat` readings.
-///
-/// `None` means the delta is unusable (the system was rebooted and counters
-/// reset, or the values underflowed), mirroring the PID-reuse case in
-/// `CpuTracker::calculate_cpu_sample`: the caller should discard the baseline
-/// and treat the next interval as the first real one.
+/// CPU utilization percent between two aggregate `/proc/stat` readings; `None`
+/// when the delta is unusable (counters reset), so the caller drops the baseline.
 pub fn cpu_percent(last: &StatBaseline, total: u64, idle: u64) -> Option<f64> {
     let total_delta = total.checked_sub(last.last_total)?;
     let idle_delta = idle.checked_sub(last.last_idle)?;
@@ -114,14 +93,8 @@ pub fn cpu_percent(last: &StatBaseline, total: u64, idle: u64) -> Option<f64> {
     Some((non_idle as f64 / total_delta as f64) * 100.0)
 }
 
-/// Computes a system-wide since-boot average CPU% for the very first sample:
-/// `(total - idle)` ticks divided by `uptime_secs * tps` — the same "first
-/// frame" idea as the disk graph's `lifetime_rates`.
-///
-/// `None` when `uptime_secs` is `None` or non-positive — the first sample
-/// can't be computed without a denominator, so the whole thing is *unknown*
-/// rather than a spurious zero. The caller maps `None` to `0.0` for the
-/// graph and to a blank readout for the label.
+/// Since-boot average CPU% for the very first sample. `None` when there is no
+/// usable uptime denominator — unknown, not a spurious zero.
 pub fn lifetime_cpu_percent(
     total: u64,
     idle: u64,
@@ -165,11 +138,7 @@ pub fn meminfo_used_percent(meminfo: &str) -> Option<f64> {
     Some((used as f64 / total as f64) * 100.0)
 }
 
-/// Reads and parses the live `/proc/meminfo` used-% ((MemTotal −
-/// MemAvailable) / MemTotal). Returns `None` (and logs a warning) if the
-/// file is unreadable or lacks the required fields. Called once per refresh
-/// tick by the UI, which hands the result to [`SystemMetrics::push_sample`]
-/// so the same tick doesn't read `/proc/meminfo` twice.
+/// Reads the live `/proc/meminfo` used-%; `None` when unreadable or field-less.
 pub fn read_meminfo_percent() -> Option<f64> {
     match std::fs::read_to_string("/proc/meminfo") {
         Ok(text) => meminfo_used_percent(&text),
@@ -180,9 +149,7 @@ pub fn read_meminfo_percent() -> Option<f64> {
     }
 }
 
-/// Reads `MemTotal` from the live `/proc/meminfo`, in kB. Returns `None`
-/// (and logs a warning) if the file is unreadable or lacks the field; every
-/// row then shows a blank MEM% cell.
+/// Reads `MemTotal` from `/proc/meminfo`, in kB.
 pub fn read_mem_total_kb() -> Option<u64> {
     match std::fs::read_to_string("/proc/meminfo") {
         Ok(text) => match meminfo_field_kb(&text, "MemTotal") {
@@ -199,10 +166,7 @@ pub fn read_mem_total_kb() -> Option<u64> {
     }
 }
 
-/// Reads the live `/proc/meminfo` and returns total memory in **MB**
-/// (`MemTotal kB / 1024`), or `None` (with a warning) if the file is
-/// unreadable or lacks `MemTotal`. Used as the top of the memory-axis domain,
-/// mirroring the role `read_max_freq_mhz` plays for the frequency axis.
+/// Total memory in **MB** (`MemTotal kB / 1024`), or `None` when absent/zero.
 pub fn read_mem_total_mb() -> Option<f64> {
     match std::fs::read_to_string("/proc/meminfo") {
         Ok(text) => meminfo_total_mb(&text),
@@ -213,8 +177,7 @@ pub fn read_mem_total_mb() -> Option<f64> {
     }
 }
 
-/// Total physical memory in **MB** (`MemTotal kB / 1024`), or `None` when
-/// the field is missing or `MemTotal` is zero.
+/// Total physical memory in **MB**, or `None` when the field is missing or zero.
 pub fn meminfo_total_mb(meminfo: &str) -> Option<f64> {
     let kb = meminfo_field_kb(meminfo, "MemTotal")?;
     if kb == 0 {
@@ -223,13 +186,8 @@ pub fn meminfo_total_mb(meminfo: &str) -> Option<f64> {
     Some(kb as f64 / 1024.0)
 }
 
-/// Holds a rolling history of system-wide CPU/memory samples so the UI can
-/// plot them over time.
-///
-/// Call `push_sample()` once per refresh; it appends one sample and keeps at
-/// most `MAX_HISTORY` of them, dropping the oldest. The UI reads `history()`
-/// each tick as a borrowed `&[Sample]` slice — the history lives in one
-/// contiguous `Vec`, so drawing costs no history clones at all.
+/// Rolling history of system-wide samples, capped at `MAX_HISTORY` (oldest dropped).
+/// `history()` hands out a borrowed slice, so drawing costs no clones.
 pub struct SystemMetrics {
     history: Vec<Sample>,
     cap: usize,
@@ -244,8 +202,7 @@ impl Default for SystemMetrics {
 }
 
 impl SystemMetrics {
-    /// The default number of samples kept in the rolling history.
-    /// At the default 1.5s refresh this is about 3 minutes.
+    /// Default history length: about 3 minutes at the 1.5 s refresh.
     pub const MAX_HISTORY: usize = 120;
 
     /// Creates an empty metrics history with the default cap
@@ -274,44 +231,14 @@ impl SystemMetrics {
         &self.history
     }
 
-    /// The current system CPU% / memory% / frequency / temperature, the
-    /// per-disk I/O reading, plus the last GPU reading (utilization, VRAM,
-    /// temperature).
+    /// Append one sample and record the CPU%, memory, frequency, temperature,
+    /// disk I/O and GPU readings taken for this tick.
     ///
-    /// `mem_used_pct` is the memory utilization percent read by the caller
-    /// once per tick (see [`read_meminfo_percent`]) — `None` (a failed or
-    /// zero-MemTotal read) records `0.0`, as before. `cpu_temp` is the CPU
-    /// temperature the caller reads per tick, gated on the host's
-    /// `cpu_sensors_available` flag: on a VM/container with no CPU hwmon
-    /// sensor the caller passes `None` every tick and the per-tick walk of
-    /// `/sys/class/hwmon` never happens. `None` carries the previous value
-    /// forward, exactly like a failed read.
-    ///
-    /// CPU% for this interval is computed from the delta since the last call.
-    /// The first call has no baseline, so instead of a flat `0.0` it returns
-    /// a since-boot lifetime average (`total - idle` ticks / uptime — the
-    /// "first frame" idea, i.e. a real value instead of a flat zero) so the
-    /// graph series starts at the left edge with a real value; this maps to
-    /// `0.0` only when `/proc/uptime` is unreadable (rare on a real Linux
-    /// host), preserving the old behavior in that edge case.
-    /// Memory% is read by the caller once per tick and passed in. Frequency
-    /// is a live `sysfs` read; frequency and temperature carry the previous
-    /// value (or `None` for the first sample) forward on a `None` input so
-    /// the graph doesn't dip to zero spuriously. The three GPU fields are likewise carried forward from
-    /// the previous sample when `gpu` is `None` — for the first call the value
-    /// is `None`, and the caller on a host with no GPU can keep skipping the
-    /// per-tick GPU read by passing `None` every tick (see
-    /// [`crate::gpu_status::gpu_available`]).
-    ///
-    /// The per-disk reading (read/write bytes-per-second and utilization) is
-    /// sampled from `/proc/diskstats` each call inside the tracker — there is
-    /// no new `push_sample` parameter (unlike the GPU, whose source is a
-    /// process spawn the caller may skip, and unlike memory, whose used-% the
-    /// caller reads once per tick and passes in). A device's first sample
-    /// reports a since-boot lifetime rate (accumulated counters / uptime);
-    /// subsequent samples measure the interval since the previous one. Both
-    /// fall back to `None` when `/proc/uptime` is unreadable, in which
-    /// case the UI shows a blank instead of a fake zero.
+    /// Every `Option` field carries the previous sample's value forward on `None`
+    /// (and stays `None` for the first sample), so a failed or skipped read never
+    /// dips the graph to a spurious zero. CPU% is the delta since the previous
+    /// call, except on the very first one, which reports a since-boot lifetime
+    /// average. The disk reading is sampled internally, not passed in.
     pub fn push_sample(
         &mut self,
         gpu: Option<GpuSample>,
@@ -394,10 +321,8 @@ impl SystemMetrics {
     }
 }
 
-/// Reads and parses the live aggregate `cpu` line of `/proc/stat`.
-///
-/// Returns the aggregate (total, idle) tick counts, or `(0, 0)` (with a
-/// warning) if the file is unreadable or malformed.
+/// Reads and parses the live aggregate `cpu` line of `/proc/stat`; `(0, 0)` with a
+/// warning when the file is unreadable or malformed.
 fn read_live_cpu_line() -> (u64, u64) {
     let text = std::fs::read_to_string("/proc/stat").unwrap_or_default();
     let line = text.lines().find(|l| l.starts_with("cpu")).unwrap_or("");

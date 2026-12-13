@@ -1,19 +1,12 @@
 //! Per-physical-disk I/O throughput and utilization, derived from
 //! `/proc/diskstats`.
 //!
-//! `/proc/diskstats` reports *cumulative* per-block-device counters — sectors
-//! read, sectors written, and the milliseconds the device has spent handling
-//! I/O. None of them is a rate. To show what a user cares about ("how fast is
-//! this disk moving data *right now*, and how saturated is it"), we take the
-//! delta between two snapshots and divide by the elapsed time — the same
-//! "delta since the last read" principle as [`crate::io_tracker::IoTracker`]
-//! (which does it per `pid`, this does it per block-device name) and
-//! [`crate::cpu_tracker::CpuTracker`].
-//!
-//! This reads the kernel interface directly, so — unlike `iostat` — it has no
-//! dependency on the `sysstat` package being installed. Only *physical* disks
-//! (NVMe, SCSI, IDE) are reported; partitions and virtual devices (loop, ram,
-//! zram, md, dm, sr, …) are filtered out.
+//! `/proc/diskstats` holds only *cumulative* counters (sectors read/written, ms
+//! spent on I/O), so rates come from the delta between two snapshots divided by
+//! the elapsed time — the same principle as [`crate::io_tracker::IoTracker`] and
+//! [`crate::cpu_tracker::CpuTracker`], here per block device. The kernel
+//! interface is read directly, so there is no `sysstat` dependency; partitions
+//! and virtual devices (loop, ram, zram, md, dm, sr, …) are filtered out.
 
 use std::collections::hash_map::Entry;
 use std::collections::HashMap;
@@ -22,31 +15,18 @@ use std::time::Instant;
 
 use log::debug;
 
-/// The byte size of the sector unit `/proc/diskstats` reports sectors in.
-/// The kernel counts I/O in 512-byte sectors regardless of the device's native
-/// sector size, so the byte conversion is always `sectors * 512`.
+/// Byte size of a `/proc/diskstats` sector: the kernel always counts in 512-byte
+/// units, whatever the device's native sector size.
 const SECTOR_BYTES: u64 = 512;
 
-/// Reads `/proc/uptime` (first token, in seconds) and returns the system
-/// uptime, or `None` when the file is unreadable or its first token is not a
-/// number. Used for the since-boot lifetime rate on a device's first sample
-/// (see [`lifetime_rates`]).
+/// System uptime in seconds from `/proc/uptime`, or `None` when unreadable.
 pub fn read_uptime_secs() -> Option<f64> {
     let file = std::fs::read_to_string("/proc/uptime").ok()?;
     file.split_whitespace().next()?.parse().ok()
 }
 
-/// Computes a since-boot lifetime `(read_bps, write_bps, util_pct)` for a
-/// freshly-seen device from its cumulative counters and the system uptime:
-///
-/// * `read_bps`  = `read_sectors * 512 / uptime`
-/// * `write_bps` = `write_sectors * 512 / uptime`
-/// * `util_pct`  = `100 * io_ms / (uptime * 1000)`, clamped to `0–100`
-///
-/// All three are `None` when `uptime` is zero or negative (an unreadable
-/// `/proc/uptime`, or a sandbox with no uptime file) — the first sample can't
-/// be computed without a denominator, so the whole row is *unknown* rather
-/// than a spurious zero.
+/// Since-boot lifetime `(read_bps, write_bps, util_pct)` for a fresh device.
+/// All three are `None` when `uptime` is not positive — unknown, not a fake zero.
 pub fn lifetime_rates(cur: &Counters, uptime: f64) -> (Option<f64>, Option<f64>, Option<f64>) {
     if uptime <= 0.0 {
         return (None, None, None);
@@ -57,18 +37,9 @@ pub fn lifetime_rates(cur: &Counters, uptime: f64) -> (Option<f64>, Option<f64>,
     (Some(read_bps), Some(write_bps), Some(util_pct))
 }
 
-/// One physical disk's I/O reading.
-///
-/// The first sample for a device reports a since-boot lifetime rate
-/// (accumulated counters / system uptime — the "first frame" idea, i.e. a
-/// real value instead of a blank), so the graph series starts at the
-/// left edge instead of leaving a blank slot. Subsequent samples measure the
-/// interval since the previous one.
-///
-/// The `Option`s are `None` when a counter regressed (device reset /
-/// re-numbering) or, on the first sample only, when `/proc/uptime` is
-/// unreadable — in those cases the whole row is *unknown* rather than a
-/// spurious zero, so the UI can show a blank instead of a fake `0`.
+/// One physical disk's I/O reading. A device's first sample carries a since-boot
+/// lifetime rate, later ones the interval since the previous one. `None` fields
+/// mean not measurable (counter regression, or no uptime on the first sample).
 #[derive(Clone, Debug, PartialEq)]
 pub struct DiskSample {
     /// The block-device name (e.g. `nvme0n1`, `sda`).
@@ -77,8 +48,8 @@ pub struct DiskSample {
     pub read_bps: Option<f64>,
     /// Write throughput in bytes/second, or `None` when not measurable.
     pub write_bps: Option<f64>,
-    /// Device utilization: the percentage of the interval the device spent
-    /// handling I/O (0–100), or `None` when not measurable.
+    /// Device utilization: % of the interval spent handling I/O (0–100), or
+    /// `None` when not measurable.
     pub util_pct: Option<f64>,
 }
 
@@ -94,14 +65,9 @@ pub struct Counters {
     io_ms: u64,
 }
 
-/// Returns `true` when `name` is a physical disk we should report — an NVMe,
-/// SCSI, or IDE *whole* disk — and `false` for partitions and virtual devices.
-///
-/// The kernel names partitions a couple of different ways:
-/// * SCSI / IDE / USB (`sda`, `hda`, `vda`, …): partition `N` is `<disk><N>`
-///   (`sda1`, `sda2`, …). A whole disk therefore never ends in a digit.
-/// * NVMe / MMC (`nvme0n1`, `mmcblk0`, …): partition `N` is `<device>p<N>`
-///   (`nvme0n1p1`, `mmcblk0p2`, …). A whole disk has no `p` segment.
+/// Whether `name` is a physical whole disk (NVMe, SCSI, IDE) rather than a
+/// partition or a virtual device. SCSI partitions end in a digit (`sda1`);
+/// NVMe/MMC ones have a `p<N>` segment.
 pub fn is_physical_disk(name: &str) -> bool {
     // Virtual / pseudo devices — never report these.
     const EXCLUDE_PREFIX: [&str; 9] = [

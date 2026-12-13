@@ -2,12 +2,8 @@
 //! ([`TaskMgrProcess`]) and the raw parse helpers behind it.
 
 /// A plain, immutable snapshot of a process row's data as read from `/proc`.
-///
-/// `PartialEq` compares the whole struct field-by-field. `cpu_percent` is an
-/// `f64`, so `Eq`/`Hash` are intentionally not implemented (an `f64` that can
-/// be `NaN` has a `PartialEq` that is not reflexive, and no caller of this repo
-/// needs it as a hash key anyway — the list keys rows on the stable `i32`
-/// `pid`, not on the value).
+/// `cpu_percent` is an `f64`, so `Eq`/`Hash` are deliberately not implemented;
+/// rows are keyed on the stable `pid`, not on the value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TaskMgrProcess {
     /// The process's program name: `argv[0]`'s basename when the cmdline is
@@ -23,16 +19,9 @@ pub struct TaskMgrProcess {
     /// top-style per-core CPU%, may exceed 100 for multi-threaded processes
     pub cpu_percent: f64,
     /// CPU *sort* key: integer CPU ticks of the latest sample, not the f64 above.
-    ///
-    /// The CPU% column orders rows by this `u64` (tie-broken by `pid`) instead
-    /// of the full-precision `cpu_percent`: quantized to ticks of the sampling
-    /// window (10 ms at 100 Hz), so two rows that display the same `0.1%`
-    /// rounded value are always tied, and the `pid` tie-break keeps their
-    /// relative order stable across refreshes — the same combination of a
-    /// coarse integer key (`PIDS_TICS_ALL_DELTA`) and stable ordering that
-    /// `top` uses. A process's first sample (and after a PID-reuse baseline
-    /// reset) sets this to `0`, so a fresh row starts in the zero group and
-    /// rises to its true bucket once real deltas are measured.
+    /// The CPU% column orders on this `u64` (tie-broken by `pid`) rather than the
+    /// full-precision percent, so rows displaying the same rounded value always
+    /// tie in a stable order — `top`'s coarse-key trick. `0` on a first sample.
     pub cpu_ticks: u64,
     /// Share of system memory in percent (`VmRSS / MemTotal * 100`), or
     /// `None` when the RSS can't be read (e.g. another user's kernel thread).
@@ -69,12 +58,9 @@ pub struct TaskMgrProcess {
     /// be derived (no `/proc/uptime`, or a counter regression). Shown as a
     /// wall-clock timestamp plus the process's age ("uptime").
     pub start_epoch: Option<i64>,
-    /// The process's `starttime` — ticks since boot, `/proc/[pid]/stat`
-    /// field 22 — captured when the row was built. It is the identity token
-    /// the kill guards on: a PID is *not* a process, so signalling `pid`
-    /// is only safe while the live `starttime` still matches this one
-    /// (otherwise the PID was reused and belongs to a different, newer
-    /// process). `0` in test fixtures and for rows not built from `stat`.
+    /// The process's `starttime` (ticks since boot) captured when the row was
+    /// built: the identity token the kill guards on, since a PID is not a
+    /// process. `0` in fixtures and for rows not built from `stat`.
     pub start_time_ticks: u64,
 }
 
@@ -160,11 +146,7 @@ impl TaskMgrProcess {
             .unwrap_or_default()
     }
 
-    /// The start time label (local wall-clock) — the time of day for a
-    /// process started today, or the date plus a shorter time for one from
-    /// another day — or `""` when the birth time is unknown so the UI shows
-    /// its `"—"` placeholder. Delegates to the free [`start_time_str`] with
-    /// this row's stored epoch.
+    /// The start time label (local wall clock), or `""` when unknown.
     pub fn started_str(&self) -> String {
         start_time_str(self.start_epoch)
     }
@@ -211,11 +193,8 @@ pub fn state_name(c: char) -> String {
     }
 }
 
-/// Formats an absolute memory size given in **KiB** with a unit suffix, e.g.
-/// `"312 MB"`. `None` (unreadable) formats to the empty string so the UI can
-/// show a blank cell instead of a misleading zero. Sizes under 1 MiB are
-/// shown in KiB; the detail pane is the only user and human memory readings
-/// are almost always ≥ 1 MiB, so KiB is kept for small kernel threads.
+/// Formats a memory size given in **KiB** with a unit suffix (`"312 MB"`);
+/// `None` formats to the empty string, never a misleading zero.
 pub fn format_size_kb(kb: Option<u64>) -> String {
     let Some(kb) = kb else {
         return String::new();
