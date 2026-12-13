@@ -196,9 +196,9 @@ impl State {
         let cpu_sensors_available = crate::cpu_status::cpu_sensors_available();
         let mut metrics = SystemMetrics::new();
         // Initial sample: establish the /proc/stat baseline the same way the
-        // CPU path does today; pass the probe result so the first
-        // `Sample`'s GPU fields are populated if a GPU is present.
-        metrics.push_sample(gpu);
+        // CPU path does today; pass the probe result and this tick's memory
+        // used-% so the first `Sample`'s GPU and memory fields are populated.
+        metrics.push_sample(gpu, crate::metrics::read_meminfo_percent());
         Self {
             process_list,
             metrics,
@@ -268,6 +268,9 @@ impl State {
     /// process outside the parallel test pool) exercise it instead.
     pub fn refresh(&mut self) {
         self.refresh_count += 1;
+        // One `/proc/meminfo` read per tick feeds the memory series; the same
+        // file's MemTotal is cached once in `ProcessList` for the MEM% cells.
+        let mem_used_pct = crate::metrics::read_meminfo_percent();
         self.process_list.update_process_list();
         // Per-tick GPU read. On a host with no readable card we skip the read
         // on most ticks rather than burning work we know will fail, and
@@ -277,7 +280,7 @@ impl State {
         // reading forward when the read fails, so a momentary backend hiccup
         // doesn't blank the series (same rule as `freq`/`temp`).
         let gpu = self.refresh_gpu(&crate::gpu_status::read_gpu_card);
-        self.metrics.push_sample(gpu);
+        self.metrics.push_sample(gpu, mem_used_pct);
     }
 
     /// Samples the GPU for one tick, re-probing for a card that appeared

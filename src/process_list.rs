@@ -25,6 +25,10 @@ pub struct ProcessList {
     cpu_tracker: CpuTracker,
     io_tracker: IoTracker,
     users_cache: UsersCache,
+    /// `MemTotal` in kB, read once at construction: it is static for the
+    /// life of the host, so per-row MEM% never re-reads `/proc/meminfo`.
+    /// `None` (zero or unreadable) leaves every MEM% cell blank.
+    mem_total_kb: Option<u64>,
 }
 
 impl Default for ProcessList {
@@ -47,6 +51,7 @@ impl ProcessList {
             cpu_tracker,
             io_tracker,
             users_cache,
+            mem_total_kb: read_mem_total_kb().filter(|kb| *kb > 0),
         }
     }
 
@@ -109,14 +114,13 @@ impl ProcessList {
         let current_uid = self.users_cache.get_current_uid();
         debug!("Current UID: {}", current_uid);
 
-        // Read once per refresh and reuse for every row's MEM% and birth time.
-        // A zero MemTotal (partial/unreadable /proc/meminfo) would make the
-        // MEM% division produce inf/NaN in release builds, so treat it as
-        // "unknown" and leave every MEM% cell blank.
-        let mem_total_kb = read_mem_total_kb().filter(|kb| *kb > 0);
+        // `MemTotal` is cached at construction (static for the host's life);
+        // a zero value never reaches `mem_percent_of`, so the MEM% division
+        // can't produce inf/NaN in release builds.
+        let mem_total_kb = self.mem_total_kb;
         // `stat.starttime` is clock ticks *since boot*, so a birth time needs
-        // the host's uptime and ticks-per-second (read once per refresh
-        // alongside the MEM% total) plus a `now` reference taken once too.
+        // the host's uptime and ticks-per-second, read once per refresh, plus
+        // a `now` reference taken once too.
         let uptime_secs = read_uptime_secs();
         let tps = procfs::ticks_per_second();
         let now_epoch = std::time::SystemTime::now()

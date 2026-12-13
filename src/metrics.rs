@@ -166,9 +166,12 @@ pub fn meminfo_used_percent(meminfo: &str) -> Option<f64> {
     Some((used as f64 / total as f64) * 100.0)
 }
 
-/// Reads and parses the live `/proc/meminfo`. Returns `None` (and logs a
-/// warning) if the file is unreadable or lacks the required fields.
-fn read_meminfo_percent() -> Option<f64> {
+/// Reads and parses the live `/proc/meminfo` used-% ((MemTotal −
+/// MemAvailable) / MemTotal). Returns `None` (and logs a warning) if the
+/// file is unreadable or lacks the required fields. Called once per refresh
+/// tick by the UI, which hands the result to [`SystemMetrics::push_sample`]
+/// so the same tick doesn't read `/proc/meminfo` twice.
+pub fn read_meminfo_percent() -> Option<f64> {
     match std::fs::read_to_string("/proc/meminfo") {
         Ok(text) => meminfo_used_percent(&text),
         Err(e) => {
@@ -276,6 +279,10 @@ impl SystemMetrics {
     /// per-disk I/O reading, plus the last GPU reading (utilization, VRAM,
     /// temperature).
     ///
+    /// `mem_used_pct` is the memory utilization percent read by the caller
+    /// once per tick (see [`read_meminfo_percent`]) — `None` (a failed or
+    /// zero-MemTotal read) records `0.0`, as before.
+    ///
     /// CPU% for this interval is computed from the delta since the last call.
     /// The first call has no baseline, so instead of a flat `0.0` it returns
     /// a since-boot lifetime average (`total - idle` ticks / uptime — the
@@ -295,14 +302,15 @@ impl SystemMetrics {
     /// The per-disk reading (read/write bytes-per-second and utilization) is
     /// sampled from `/proc/diskstats` each call inside the tracker — there is
     /// no new `push_sample` parameter (unlike the GPU, whose source is a
-    /// process spawn the caller may skip). A device's first sample
+    /// process spawn the caller may skip, and unlike memory, whose used-% the
+    /// caller reads once per tick and passes in). A device's first sample
     /// reports a since-boot lifetime rate (accumulated counters / uptime);
     /// subsequent samples measure the interval since the previous one. Both
     /// fall back to `None` when `/proc/uptime` is unreadable, in which
     /// case the UI shows a blank instead of a fake zero.
-    pub fn push_sample(&mut self, gpu: Option<GpuSample>) {
+    pub fn push_sample(&mut self, gpu: Option<GpuSample>, mem_used_pct: Option<f64>) {
         let cpu = self.sample_cpu().unwrap_or(0.0);
-        let mem = self.sample_mem().unwrap_or(0.0);
+        let mem = mem_used_pct.unwrap_or(0.0);
         let disks = self.disk.snapshot();
         log::debug!("cpu used {cpu:.1}% (mem {mem:.1}%)");
         // Frequency and temperature are live reads; when a read fails the
@@ -372,10 +380,6 @@ impl SystemMetrics {
             last_idle: idle,
         });
         percent
-    }
-
-    fn sample_mem(&self) -> Option<f64> {
-        read_meminfo_percent().inspect(|&p| log::debug!("meminfo used {p:.1}%"))
     }
 }
 
