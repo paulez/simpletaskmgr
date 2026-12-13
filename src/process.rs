@@ -104,6 +104,17 @@ impl TaskMgrProcess {
         }
     }
 
+    /// The owner as it should be displayed: the resolved user name, or the
+    /// numeric uid when no passwd entry exists for it (container/system uids
+    /// often have none, and an empty cell would look broken).
+    pub fn owner_display(&self) -> String {
+        if self.username.is_empty() {
+            self.ruid.to_string()
+        } else {
+            self.username.clone()
+        }
+    }
+
     /// The CPU% formatted like `"12.5%"`.
     pub fn cpu_percent_str(&self) -> String {
         format!("{:.1}%", self.cpu_percent)
@@ -474,6 +485,19 @@ mod tests {
         assert_eq!(known.mem_percent_str(), "1.2%");
         known.mem_percent = Some(42.96);
         assert_eq!(known.mem_percent_str(), "43.0%");
+    }
+
+    /// `owner_display` shows the resolved user name, falling back to the
+    /// numeric uid when no passwd entry exists for it (empty username).
+    #[test]
+    fn test_owner_display_falls_back_to_uid() {
+        let p = proc(1, 0.0);
+        assert_eq!(p.owner_display(), "paul");
+
+        let mut unknown = proc(1, 0.0);
+        unknown.username = String::new();
+        unknown.ruid = 4242;
+        assert_eq!(unknown.owner_display(), "4242");
     }
 
     /// `ProcessItem` mirrors `mem_percent_str` from the current snapshot.

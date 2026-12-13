@@ -116,12 +116,14 @@ fn test_row_properties_mirror_data() {
         let r = ViewRow::from_item(&itemp(123, 10.0, 4_294_967));
         let pid: String = r.property("pid");
         let name: String = r.property("name");
+        let user: String = r.property("user");
         let cpu: String = r.property("cpu");
         let mem: String = r.property("mem");
         let rd: String = r.property("disk-read");
         let wr: String = r.property("disk-write");
         assert_eq!(pid, "123");
         assert_eq!(name, "procname");
+        assert_eq!(user, "paul");
         assert_eq!(cpu, "10.0%");
         assert_eq!(mem, "", "unknown MEM% shows blank");
         assert_eq!(rd, "", "unknown disk rate shows blank");
@@ -287,6 +289,58 @@ fn test_sorter_reads_live_row_values() {
 /// not one `append` commit per row: when the "Show all processes" option is
 /// flipped on, a whole system list of rows arrives in a single refresh.
 /// Regression test for the append-per-row pattern (B1).
+#[test]
+fn test_user_column_property_falls_back_to_uid() {
+    // A uid with no passwd entry (empty username) must display its numeric
+    // uid, never an empty cell.
+    run_gtk(|| {
+        let mut p = TaskMgrProcess::new("proc".to_string(), 7, 4242, String::new(), 0.0);
+        let item = ProcessItem::new(&p);
+        let r = ViewRow::from_item(&item);
+        let user: String = r.property("user");
+        assert_eq!(user, "4242");
+        // A refresh that resolves the name updates the cell in place.
+        p.username = "daemon".to_string();
+        let updated = ProcessItem::new(&p);
+        r.set_item(&updated);
+        let user: String = r.property("user");
+        assert_eq!(user, "daemon");
+    });
+}
+
+#[test]
+fn test_sort_by_user_column() {
+    run_gtk(|| {
+        let pv = ProcessView::new();
+        let mut alice = itemp(1, 0.0, 0);
+        alice.value.username = "alice".to_string();
+        let mut bob = itemp(2, 0.0, 0);
+        bob.value.username = "bob".to_string();
+        let mut carol = itemp(3, 0.0, 0);
+        carol.value.username = "carol".to_string();
+        pv.update(&[carol, alice, bob]);
+
+        pv.sort_like_click(SortColumn::User, gtk4::SortType::Ascending);
+        assert_eq!(pv.display_order(), vec![1, 2, 3], "alice, bob, carol");
+        pv.sort_like_click(SortColumn::User, gtk4::SortType::Descending);
+        assert_eq!(pv.display_order(), vec![3, 2, 1], "carol, bob, alice");
+    });
+}
+
+#[test]
+fn test_user_column_visibility_toggle() {
+    // The app hides the User column while the user-only filter is on (every
+    // row would carry the same name) and shows it in show-all mode.
+    run_gtk(|| {
+        let pv = ProcessView::new();
+        assert!(pv.user_column_visible(), "column starts visible");
+        pv.set_user_column_visible(false);
+        assert!(!pv.user_column_visible());
+        pv.set_user_column_visible(true);
+        assert!(pv.user_column_visible());
+    });
+}
+
 #[test]
 fn test_update_inserts_new_rows_in_one_commit() {
     run_gtk(|| {

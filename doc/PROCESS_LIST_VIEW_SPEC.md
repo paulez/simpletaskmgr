@@ -24,7 +24,7 @@ The data layer (`process.rs`, `process_list.rs`, `cpu_tracker.rs`,
 
 | # | Requirement |
 |---|-------------|
-| V1 | One row per process. Columns left→right: **PID, Name, CPU %, MEM %, Disk R, Disk W**. |
+| V1 | One row per process. Columns left→right: **PID, Name, User, CPU %, MEM %, Disk R, Disk W**. The User column is hidden while the current-user-only filter is on (every row would carry the same name) and shown in show-all mode. |
 | V2 | Cell text: PID in decimal; Name as the row's display name; CPU % and MEM % as `x.x%`; Disk R / Disk W as human-readable rates (`999 B/s`, `12.3 KiB/s`, …, up to `TiB/s`). |
 | V3 | A value that is unknown (MEM % or disk rate unreadable / unmeasured) renders as an **empty cell** — never a partial or placeholder text. |
 | V4 | The list scrolls vertically and grows to fill the window. |
@@ -111,8 +111,9 @@ impl ProcessView {
 }
 ```
 
-The row is a glib `ViewRow` object (six string properties, one per column, +
-raw value getters for the comparator) — the only per-row Rust state. All
+The row is a glib `ViewRow` object (seven string properties, one per
+column, + raw value getters for the comparator) — the only per-row Rust
+state. All
 bookkeeping (sort state, selection, recycling, cell parking) is owned by GTK
 objects or the `cell_label` registry.
 

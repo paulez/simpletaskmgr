@@ -1004,6 +1004,9 @@ pub fn build_window(
     // Initialize the widgets from the loaded settings.
     let loaded = state.borrow().settings.clone();
     settings.check.set_active(loaded.show_all);
+    // The User column only carries information when the list can span more
+    // than one owner; hide it while the user-only filter is on.
+    view.set_user_column_visible(loaded.show_all);
     let initial_idx = RefreshInterval::ALL
         .iter()
         .position(|i| *i == loaded.refresh)
@@ -1012,9 +1015,11 @@ pub fn build_window(
     {
         let state_t = state.clone();
         let rebuild_t = rebuild.clone();
+        let view_t = view.clone();
         settings.check.connect_toggled(move |chk| {
             let active = chk.is_active();
             state_t.borrow_mut().set_show_all(active);
+            view_t.set_user_column_visible(active);
             // Rebuild now (one refresh) so the filter change takes effect
             // immediately rather than waiting up to the next refresh tick.
             rebuild_t();

@@ -9,9 +9,10 @@ external dependencies at runtime.
 
 ## Features
 
-- **Process list** — PID, name, CPU%, MEM%, and per-process disk read/write,
-  refreshed in place. Sorted by CPU% by default; click any column header to
-  sort by it.
+- **Process list** — PID, name, owner, CPU%, MEM%, and per-process disk
+  read/write, refreshed in place. Sorted by CPU% by default; click any column
+  header to sort by it. The owner column appears only in "show all processes"
+  mode (in user-only mode every row is yours, so it would be redundant).
 - **Stable display** — rows update in place and only reorder when the visible
   order actually changes, so the list doesn't flicker or jump on every tick.
 - **Detail pane** — select a process to see its full command line, state,

@@ -36,6 +36,9 @@ pub enum SortColumn {
     MemPercent,
     /// Process name, compared case-insensitively
     Name,
+    /// Owner's user name (falls back to the numeric uid when the name is
+    /// unknown, e.g. a uid with no passwd entry)
+    User,
     /// Disk read speed (bytes/second)
     DiskRead,
     /// Disk write speed (bytes/second)

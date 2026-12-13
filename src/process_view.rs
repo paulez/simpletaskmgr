@@ -10,7 +10,7 @@
 //! so sorting, selection, and row-widget recycling all belong to GTK. One
 //! [`ProcessView::update`] is one refresh tick:
 //!
-//! 1. update surviving rows **in place** — their six display properties are
+//! 1. update surviving rows **in place** — their seven display properties are
 //!    `notify`-only on change (no store signal at all for value changes),
 //! 2. splice/remove + append rows for the membership change (GTK
 //!    auto-resorts on those commits),
@@ -107,6 +107,10 @@ impl ViewRow {
                 ("pid", o.pid != item.pid),
                 ("name", o.value.name != item.value.name),
                 (
+                    "user",
+                    o.value.owner_display() != item.value.owner_display(),
+                ),
+                (
                     "cpu",
                     o.value.cpu_percent_str() != item.value.cpu_percent_str(),
                 ),
@@ -176,6 +180,10 @@ mod imp {
                     .nick("Name")
                     .blurb("Process name")
                     .build(),
+                glib::ParamSpecString::builder("user")
+                    .nick("User")
+                    .blurb("Owning user")
+                    .build(),
                 glib::ParamSpecString::builder("cpu")
                     .nick("CPU %")
                     .blurb("CPU percent")
@@ -210,6 +218,7 @@ mod imp {
             match pspec.name() {
                 "pid" => glib::Value::from(item.pid.to_string()),
                 "name" => glib::Value::from(item.value.name.clone()),
+                "user" => glib::Value::from(item.value.owner_display()),
                 "cpu" => glib::Value::from(item.value.cpu_percent_str()),
                 "mem" => glib::Value::from(item.value.mem_percent_str()),
                 "disk-read" => glib::Value::from(item.value.disk_read_str()),
@@ -356,7 +365,7 @@ fn column_sorter(
 ///
 /// `descending` reports whether the column is currently sorted
 /// descending (most-first). The always-present columns (`Pid`,
-/// `CpuPercent`, `Name`) ignore it; the columns that may be
+/// `CpuPercent`, `Name`, `User`) ignore it; the columns that may be
 /// empty (`MemPercent`, `DiskRead`, `DiskWrite`) use it to pin a missing
 /// value to the bottom of the visible list in either direction (see
 /// [`rank_optional`]).
@@ -385,6 +394,10 @@ fn compare_values(
             rank_optional(a.value.mem_percent, b.value.mem_percent, descending)
         }
         SortColumn::Name => a.value.name.cmp(&b.value.name),
+        // Owner names sort like `Name` (plain string order, case-sensitive);
+        // unknown owners fall back to their numeric uid, so they sort among
+        // the names starting with that digit.
+        SortColumn::User => a.value.owner_display().cmp(&b.value.owner_display()),
         // A missing (`None`) rate is pinned to the bottom of the visible
         // list however the column points, so rows without I/O data never
         // float up ahead of rows with a real rate (see [`rank_optional`]).
@@ -929,12 +942,15 @@ pub struct ProcessView {
 
 impl ProcessView {
     /// (title, row property, fixed width, stretch, sort column) for each view
-    /// column — PID, Name, CPU%, MEM%, Disk R/W (spec V1). Name absorbs the
-    /// remaining width; the rest stay fixed so `top`-like numbers never
-    /// wobble (spec C3).
-    const COLUMNS: [(&str, &str, i32, bool, SortColumn); 6] = [
+    /// column — PID, Name, User, CPU%, MEM%, Disk R/W (spec V1). Name absorbs
+    /// the remaining width; the rest stay fixed so `top`-like numbers never
+    /// wobble (spec C3). The User column is hidden while the list shows only
+    /// the current user's processes (every row would carry the same name) —
+    /// see [`ProcessView::set_user_column_visible`].
+    const COLUMNS: [(&str, &str, i32, bool, SortColumn); 7] = [
         ("PID", "pid", 70, false, SortColumn::Pid),
         ("Name", "name", -1, true, SortColumn::Name),
+        ("User", "user", 80, false, SortColumn::User),
         ("CPU%", "cpu", 70, false, SortColumn::CpuPercent),
         ("MEM%", "mem", 70, false, SortColumn::MemPercent),
         ("Disk R", "disk-read", 80, false, SortColumn::DiskRead),
@@ -1363,21 +1379,34 @@ impl ProcessView {
             .find(|c| c.4 == col)
             .expect("a view column")
             .0;
-        let cols = self.column_view.columns();
-        for i in 0..cols.n_items() {
-            let Ok(c) = cols
-                .item(i)
-                .expect("a column")
-                .downcast::<gtk4::ColumnViewColumn>()
-            else {
-                continue;
-            };
-            if c.title().as_deref() == Some(title) {
-                self.column_view.sort_by_column(Some(&c), order);
-                return;
-            }
+        let col = self
+            .column_by_title(title)
+            .unwrap_or_else(|| panic!("column {} not found", title));
+        self.column_view.sort_by_column(Some(&col), order);
+    }
+    /// Shows or hides the `User` column.
+    ///
+    /// The owning user is only informative when the list spans more than one
+    /// user (the "Show all processes" setting): in user-only mode every row
+    /// would carry the same name, so the app hides the column there.
+    pub fn set_user_column_visible(&self, visible: bool) {
+        if let Some(col) = self.column_by_title("User") {
+            col.set_visible(visible);
         }
-        panic!("column {} not found", title);
+    }
+    /// Whether the `User` column is currently visible.
+    pub fn user_column_visible(&self) -> bool {
+        self.column_by_title("User")
+            .map(|c| c.is_visible())
+            .unwrap_or(false)
+    }
+    /// The view column with the given header title, if present.
+    fn column_by_title(&self, title: &str) -> Option<gtk4::ColumnViewColumn> {
+        let cols = self.column_view.columns();
+        (0..cols.n_items()).find_map(|i| {
+            let c: gtk4::ColumnViewColumn = cols.item(i).expect("a column").downcast().ok()?;
+            (c.title().as_deref() == Some(title)).then_some(c)
+        })
     }
     /// PIDs in the sort model, in display order.
     pub fn display_order(&self) -> Vec<i32> {
